@@ -1,0 +1,22 @@
+# Changelog
+
+Until 1.0.0, a new minor version (0.2 to 0.3) may change how something works. This file says what to do then.
+
+## 0.2.0 - 2026-12-25
+
+First public version. If you used 0.1:
+
+- The package is now `shreetechnology/laravel-admin-tables`, so the script's path in `vendor` changes too. The PHP
+  namespace is still `Shree\AdminTables`.
+- **Exports are off** until `config/admin-tables.php` or `->allowExport()` turns them on.
+- Files no longer drop `S$` from amounts by themselves. Set `'currency' => 'S$'` in `config/admin-tables.php`.
+- `AsksAdminTables` now treats a column without `orderable` or `searchable` as on, as DataTables does. If your app's
+  defaults turn both off, add `columnsAreOnByDefault()` to the test and return `false`.
+- A row action also counts `success: false` as a refusal, and an empty `error` (`null`, `false`, `0`, `[]`) as success.
+
+Fixed:
+
+- With From after To, sorting or changing page sent the refused dates and emptied the list. It now keeps the last good
+  dates.
+- While From is after To, another filter such as Status did not reload the list.
+- With two filter bars on a page, a date typed in one could cancel the reload of the other.

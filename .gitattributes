@@ -1,0 +1,9 @@
+* text=auto eol=lf
+
+# Not part of what Composer downloads.
+/.gitattributes export-ignore
+/.gitignore export-ignore
+/.github export-ignore
+/tests export-ignore
+/phpunit.xml export-ignore
+/pint.json export-ignore

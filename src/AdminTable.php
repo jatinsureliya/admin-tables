@@ -1,0 +1,201 @@
+<?php
+
+namespace Shree\AdminTables;
+
+use Generator;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Collection;
+use Symfony\Component\HttpFoundation\StreamedResponse;
+use Throwable;
+use Yajra\DataTables\EloquentDataTable;
+
+/**
+ * Yajra's Eloquent table with three additions:
+ *
+ * - Sorting by a relation joins its table. The joined id, name and dates would overwrite the row's own, so that join
+ *   never changes what the query selects.
+ * - ?export=rows sends up to 5,000 rows for a file the browser makes, without Yajra's cap on a page.
+ * - ?export=csv sends every row the filters and the search leave, a part at a time, so a long list never has to fit
+ *   in memory. resources/js/admin-tables.js asks for it and adds the headings.
+ *
+ * Both exports are refused until the table or config/admin-tables.php allows them.
+ */
+class AdminTable extends EloquentDataTable
+{
+    private const ROWS_PER_PART = 1000;
+
+    /** As many as the page exports by itself: exportLimit in admin-tables.js. */
+    private const ROWS_PER_FILE = 5000;
+
+    /** The last line. A file without it was cut off, and the page then says so instead of saving it. */
+    private const COMPLETE = "#complete\n";
+
+    private ?bool $allowsExport = null;
+
+    /** Whether the browser may ask this table for every filtered row. Without it, config/admin-tables.php decides. */
+    public function allowExport(bool $allow = true): static
+    {
+        $this->allowsExport = $allow;
+
+        return $this;
+    }
+
+    public function make(bool $mDataSupport = true): JsonResponse
+    {
+        if (in_array(request()->input('export'), ['csv', 'rows'], true)) {
+            abort_unless($this->allowsExport ?? (bool) config('admin-tables.export'), 403, 'This table does not allow exports. Turn them on with allowExport() or in config/admin-tables.php.');
+        }
+
+        if (request()->input('export') === 'csv') {
+            abort($this->csv());
+        }
+
+        // Excel, PDF, Print and Copy. Newer Yajra versions cap every request at 100 rows, which would cut the file off.
+        if (request()->input('export') === 'rows') {
+            request()->merge(['start' => 0, 'length' => self::ROWS_PER_FILE]);
+            $this->ignoreMaxLength();
+        }
+
+        return parent::make($mDataSupport);
+    }
+
+    /**
+     * Yajra comes here when it is about to join a relation itself. Joins an app adds are left alone.
+     *
+     * @param  string  $relation
+     * @param  string  $relationColumn
+     */
+    protected function joinEagerLoadedColumn($relation, $relationColumn): string
+    {
+        $query = $this->query->getQuery();
+
+        if (empty($query->columns) && empty($query->joins) && $this->readsOwnTable()) {
+            $this->query->select($this->query->getModel()->qualifyColumn('*'));
+        }
+
+        // For many-to-many relations Yajra also selects the joined column, under the same name as the row's own.
+        $columns = $query->columns;
+        $column = parent::joinEagerLoadedColumn($relation, $relationColumn);
+        $query->columns = $columns;
+
+        return $column;
+    }
+
+    private function readsOwnTable(): bool
+    {
+        return $this->query->getQuery()->from === $this->query->getModel()->getTable();
+    }
+
+    private function csv(): StreamedResponse
+    {
+        $columns = $this->exportColumns();
+        $currency = trim((string) config('admin-tables.currency'));
+        $this->prepareQuery();
+
+        return response()->streamDownload(function () use ($columns, $currency) {
+            // A very long list takes longer than the usual limit for a page.
+            set_time_limit(0);
+            $out = fopen('php://output', 'w');
+
+            try {
+                // One transaction, so rows added meanwhile do not shift the parts.
+                $this->getConnection()->transaction(function () use ($out, $columns, $currency) {
+                    foreach ($this->exportRows() as $row) {
+                        fputcsv($out, array_map(fn (string $column) => self::csvCell(data_get($row, $column), $currency), $columns), escape: '');
+                    }
+                });
+                fwrite($out, self::COMPLETE);
+            } catch (Throwable $e) {
+                // The download has begun, so there is no error page to show any more.
+                report($e);
+            }
+
+            fclose($out);
+        }, 'export.csv', ['Content-Type' => 'text/csv; charset=UTF-8', 'Cache-Control' => 'no-store, no-cache']);
+    }
+
+    /** @return array<int, string> where to find each asked column in a row, in the order they were asked for */
+    private function exportColumns(): array
+    {
+        $asked = request()->input('export_columns');
+        $columns = array_map(
+            fn (string $index) => ctype_digit($index) ? request()->input("columns.$index.data") : null,
+            explode(',', is_string($asked) ? $asked : ''),
+        );
+
+        foreach ($columns as $column) {
+            abort_unless(is_string($column) && $column !== '', 422);
+        }
+
+        return $columns;
+    }
+
+    private function exportRows(): Generator
+    {
+        $query = $this->query->clone();
+        $base = $query->getQuery();
+
+        // Parts need an order without ties, or rows are sent twice or left out. The key gives one, where there is a key.
+        if (! $this->readsOwnTable() || $base->groups || $base->unions || $base->distinct) {
+            $base->offset = $base->limit = $base->unionOffset = $base->unionLimit = null;
+            yield from $this->sentRows($query->get(), 0);
+
+            return;
+        }
+
+        // It takes the direction of the table's own sort, so the database can read both from one index.
+        $direction = request()->input('order.0.dir') === 'desc' ? 'desc' : 'asc';
+        $query->orderBy($query->getModel()->getQualifiedKeyName(), $direction);
+
+        for ($start = 0; ; $start += self::ROWS_PER_PART) {
+            $results = $query->clone()->offset($start)->limit(self::ROWS_PER_PART)->get();
+            yield from $this->sentRows($results, $start);
+
+            if ($results->count() < self::ROWS_PER_PART) {
+                return;
+            }
+        }
+    }
+
+    /** The rows exactly as the page gets them: through JSON, so hidden attributes and relations stay out of reach. */
+    private function sentRows(Collection $results, int $start): Generator
+    {
+        foreach ($this->transform($results, $this->processResults($results, true)) as $i => $row) {
+            $row = json_decode(json_encode($row, JSON_THROW_ON_ERROR), true);
+            if (isset($row['DT_RowIndex'])) {
+                $row['DT_RowIndex'] = $start + $i + 1;
+            }
+
+            yield $row;
+        }
+    }
+
+    /** One cell as a spreadsheet should get it. The same rules as cellText() and safeCell() in admin-tables.js. */
+    public static function csvCell(mixed $value, string $currency = ''): string
+    {
+        $text = match (true) {
+            is_bool($value) => $value ? 'true' : 'false',
+            is_array($value) => json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+            default => (string) $value,
+        };
+        $text = preg_replace(
+            ['/<script\b.*?<\/script>/is', '/<style\b.*?<\/style>/is', '/<!--.*?-->/s', '/\s*<br\s*\/?>\s*/i', '/<[^>]*>/'],
+            ['', '', '', ', ', ''],
+            $text,
+        );
+        $text = mb_trim(preg_replace('/\s+/u', ' ', html_entity_decode($text, ENT_QUOTES | ENT_HTML5, 'UTF-8')));
+
+        // A spreadsheet reads "1,234.50" and "$5.00" as text. Only the app's own currency goes: a column can mix them.
+        // The minus can stand on either side of it: "-$5.00", "$-5.00".
+        $sign = str_starts_with($text, '-') ? '-' : '';
+        $amount = substr($text, strlen($sign));
+        $number = $currency !== '' && str_starts_with($amount, $currency) ? $sign.ltrim(substr($amount, strlen($currency))) : $text;
+        if (preg_match('/^-?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?$/', $number)) {
+            return str_replace(',', '', $number);
+        }
+
+        // People choose their own names: a cell that starts like a formula must not run as one. Some spreadsheets read
+        // the wide signs of Chinese and Japanese keyboards the same way.
+        return preg_match('/^[=+\-@＝＋－＠]./u', $text) && ! preg_match('/^[+-][\d.,\s]+$/', $text) ? "'".$text : $text;
+    }
+}

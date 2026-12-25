@@ -1,0 +1,56 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  php:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.3', '8.4']
+        packages: [prefer-lowest, prefer-stable]
+    name: PHP ${{ matrix.php }}, ${{ matrix.packages }}
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+          MYSQL_DATABASE: admin_tables_test
+        ports: ['3306:3306']
+        options: --health-cmd="mysqladmin ping" --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+      - run: composer update --${{ matrix.packages }} --prefer-stable --no-interaction --no-progress
+      - name: Tests on SQLite
+        run: vendor/bin/phpunit
+      - name: Tests on MySQL
+        run: vendor/bin/phpunit
+        env:
+          TABLES_DB: mysql
+          TABLES_DB_DATABASE: admin_tables_test
+
+  style-and-script:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: composer validate --strict
+      - run: composer update --no-interaction --no-progress
+      - run: vendor/bin/pint --test
+      - run: node --test tests/admin-tables.test.mjs
