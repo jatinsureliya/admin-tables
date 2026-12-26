@@ -2,7 +2,7 @@
 
 Until 1.0.0, a new minor version (0.2 to 0.3) may change how something works. This file says what to do then.
 
-## Unreleased
+## 0.4.0 - 2026-12-26
 
 - `assertAdminTablesAnswer()` finds more tables, so it may now fail on, or list, tables it left out before.
 
