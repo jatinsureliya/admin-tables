@@ -2,7 +2,7 @@
 
 Until 1.0.0, a new minor version (0.2 to 0.3) may change how something works. This file says what to do then.
 
-## 0.7.0 - not released
+## 0.7.0 - 2026-12-26
 
 Pages written for 0.6 work without a change, except these:
 
