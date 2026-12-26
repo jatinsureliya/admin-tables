@@ -1,7 +1,7 @@
 // Run: node --test tests/admin-tables.test.mjs   (Node 22.7 or newer)
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { datesAreReady, datesToSend, exportColumns, safeCell, succeeded } from '../resources/js/admin-tables.js';
+import { datesAreReady, datesToSend, exportColumns, outcomeOf, safeCell, succeeded } from '../resources/js/admin-tables.js';
 
 test('a cell in a file cannot run as a formula, and numbers stay numbers', () => {
     for (const formula of ['=HYPERLINK("http://evil.test")', '@SUM(A1)', '+cmd|x', '-2+3', '＝1+1', '＋1+cmd', '－1+cmd', '＠SUM(A1)']) {
@@ -47,14 +47,25 @@ test('a row action reads the usual ways an answer says no', () => {
     for (const answer of [{ success: false }, { error: 'Already paid' }, { error: true }, { error: 400 }, { error: ['Already paid'] }]) assert.equal(succeeded(answer), false, JSON.stringify(answer));
 });
 
-/** What exportColumns() reads of a table: each column's data and the classes of its <th>. */
+test('an answer without JSON is not called a failure when the server accepted it', () => {
+    for (const responseText of ['', ' \n', undefined]) assert.equal(outcomeOf({ status: 200, responseText }), 'success');
+    assert.equal(outcomeOf({ status: 200, responseText: '<html></html>' }), 'unsure');
+    assert.equal(outcomeOf({ status: 0 }), 'unsure');
+    for (const status of [302, 403, 419, 422, 500]) assert.equal(outcomeOf({ status, responseText: '' }), 'failed', String(status));
+});
+
+/** What exportColumns() reads of a table: each column's data, the classes of its <th>, and whether it is shown. */
 const table = (...columns) => ({
     columns: () => ({ indexes: () => ({ toArray: () => columns.map((column, i) => i) }) }),
-    column: (i) => ({ dataSrc: () => columns[i][0], header: () => ({ classList: { contains: (name) => (columns[i][1] || '').split(' ').includes(name) } }) }),
+    column: (i) => ({ dataSrc: () => columns[i][0], visible: () => columns[i][2] !== false, header: () => ({ classList: { contains: (name) => (columns[i][1] || '').split(' ').includes(name) } }) }),
 });
 
 test('files leave out the buttons, and hold an action column that is marked as data', () => {
     assert.deepEqual(exportColumns(table(['id'], ['secret', 'no-export'], ['action'])), [0]);
     assert.deepEqual(exportColumns(table(['time'], ['action', 'w-25 export'], ['ip'])), [0, 1, 2]);
     assert.deepEqual(exportColumns(table(['action', 'export no-export'])), []);
+});
+
+test('files leave out hidden columns, unless they are marked to keep', () => {
+    assert.deepEqual(exportColumns(table(['id'], ['cost', '', false], ['phone', 'export', false], ['x', 'export no-export', false])), [0, 2]);
 });

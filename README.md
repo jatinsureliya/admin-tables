@@ -13,7 +13,7 @@ Filters, totals, exports and row actions for server-side admin tables. It adds t
 ## Needs
 
 PHP 8.3, Laravel 13 and Yajra DataTables 13.3.1, or newer minor versions of them. In the browser: DataTables 3 with
-Buttons 4, Bootstrap 5, jQuery and jquery-confirm, built with Vite. It does not fit Bootstrap 4 or DataTables 1.
+Buttons 4, Bootstrap 5, jQuery 3 or 4 and jquery-confirm, built with Vite. It does not fit Bootstrap 4 or DataTables 1.
 
 ## Install
 
@@ -161,6 +161,8 @@ Keep `type="module"`: Vite's script runs late, and a plain `<script>` would run 
 
 `rowAction` sends a POST with the CSRF token, shows `message` from the JSON answer, and reloads the table on the same page.
 An answer with `success: false` or a filled `error` is shown as an error. For a refusal with a reason, answer 422.
+The box stays open until the server answers, so an action cannot be sent twice. Answer with JSON: an empty answer counts as
+success, and after an HTML page, a redirect or a lost connection the admin is asked to check the list.
 
 ## Exports
 
@@ -180,8 +182,9 @@ php artisan vendor:publish --tag=admin-tables-config
 and set `'export' => true` in `config/admin-tables.php`. `->allowExport(false)` keeps one table out. A file holds only values
 that the table's JSON already holds, so leave out what an admin may not see with `->only([...])` or `$hidden`.
 
-- Files have the text the page shows. The `action` column and any `<th class="no-export">` are left out: put that class on
-  columns with only buttons or checkboxes. An `action` column that holds data, as in an audit log, needs `<th class="export">`.
+- Files have the text the page shows. Hidden columns, the `action` column and any `<th class="no-export">` are left out: put
+  that class on columns with only buttons or checkboxes. `<th class="export">` keeps a hidden column, or an `action` column
+  that holds data, as in an audit log.
 - Fewer file types: `adminTables.exportMenu('Audit log', ['excel', 'pdf', 'print'])`.
 - Excel, PDF, Print and Copy stop at 5,000 rows and offer CSV, unless the page leaves CSV out. The server makes a CSV that
   long, so it **does not** run the page's `render` functions and leaves out columns with `data: null`. Format such columns in

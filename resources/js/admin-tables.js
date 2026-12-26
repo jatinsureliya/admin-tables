@@ -37,6 +37,8 @@ const text = (key) =>
         error: 'Error',
         required: 'This field is required.',
         actionFailed: 'Something went wrong. Please try again.',
+        unsure: 'Please check',
+        actionUnsure: 'The server did not say if it worked. Check the list before you try again.',
     }[key];
 
 /** jquery-confirm reads titles and content as HTML, and messages can hold names people typed. */
@@ -265,8 +267,8 @@ const request = (dt, extra, dataType) => {
     });
 };
 
-/** Left out: columns with class="no-export" on their <th>, and the action column. If that one holds data and not buttons,
- * as in an audit log, class="export" keeps it. */
+/** Left out: columns with class="no-export" on their <th>, hidden columns, and the action column. class="export" keeps a
+ * hidden column, or an action column that holds data and not buttons, as in an audit log. */
 export const exportColumns = (dt) =>
     dt
         .columns()
@@ -274,7 +276,8 @@ export const exportColumns = (dt) =>
         .toArray()
         .filter((i) => {
             const { classList } = dt.column(i).header();
-            return !classList.contains('no-export') && (dt.column(i).dataSrc() !== 'action' || classList.contains('export'));
+            const shown = dt.column(i).visible() && dt.column(i).dataSrc() !== 'action';
+            return !classList.contains('no-export') && (shown || classList.contains('export'));
         });
 
 const heading = (dt, i) => cellText(dt.column(i).header().innerHTML);
@@ -455,13 +458,30 @@ const exportMenu = (title, types = ['excel', 'csv', 'pdf', 'print', 'copy']) => 
 /** Did it work? The answer can refuse with `success: false` or a filled `error`. Empty, 0 and 200 in `error` mean success. */
 export const succeeded = ({ success, error }) => success !== false && (error === undefined || [0, 200].includes(Number(error)));
 
+/** What an answer without readable JSON means. After a 2xx or a lost connection (status 0) the action may be done, so "try
+ * again" could do it twice: an empty 2xx is a success, and a page, such as after a redirect, does not say. */
+export const outcomeOf = ({ status, responseText }) => {
+    if (status === 0) return 'unsure';
+    if (status < 200 || status > 299) return 'failed';
+    return (responseText || '').trim() === '' ? 'success' : 'unsure';
+};
+
 const firstErrors = (errors) => Object.values(errors || {}).flat().join(' ');
+
+/** The actions that are being asked or sent, so a double click cannot send one twice. */
+const acting = new Set();
 
 /**
  * Asks first, posts with the CSRF token, says what the server answered, and reloads the table on the same page.
+ * The box stays open, with its buttons off, until the server has answered.
  * `ask` adds a text box: { name: 'reason', label: 'Reason', maxlength: 200, required: true }.
  */
 const rowAction = (table, { url, data = {}, confirm, ask = null, type = 'POST' }) => {
+    const key = JSON.stringify([type, url, data]);
+    if (acting.has(key)) return;
+    acting.add(key);
+    let sending = false;
+
     const content = $('<div></div>').append($('<p class="mb-2"></p>').text(confirm));
     if (ask) {
         content.append(
@@ -470,7 +490,9 @@ const rowAction = (table, { url, data = {}, confirm, ask = null, type = 'POST' }
         );
     }
 
-    const send = (payload) =>
+    const send = (box, payload) => {
+        sending = true;
+        box.showLoading(true);
         $.ajax({
             url,
             type,
@@ -478,6 +500,10 @@ const rowAction = (table, { url, data = {}, confirm, ask = null, type = 'POST' }
             data: payload,
             headers: { 'X-CSRF-TOKEN': $('meta[name=csrf-token]').attr('content') },
         })
+            .always(() => {
+                acting.delete(key);
+                box.close();
+            })
             .done((body) => {
                 const answer = body || {};
                 const ok = succeeded(answer);
@@ -487,26 +513,36 @@ const rowAction = (table, { url, data = {}, confirm, ask = null, type = 'POST' }
             })
             .fail((xhr) => {
                 const answer = xhr.responseJSON || {};
+                const outcome = outcomeOf(xhr);
                 // 422 is a refusal with a reason, such as "already paid". Other failures can hold technical text.
-                message('red', text('error'), xhr.status === 422 ? firstErrors(answer.errors) || answer.message : text('actionFailed'));
+                if (outcome === 'success') message('green', text('success'), '');
+                else if (outcome === 'unsure') message('orange', text('unsure'), text('actionUnsure'));
+                else message('red', text('error'), xhr.status === 422 ? firstErrors(answer.errors) || answer.message : text('actionFailed'));
                 table.ajax.reload(null, false);
             });
+    };
 
     $.confirm({
         title: escapeHtml(text('confirm')),
         content: content.html(),
+        onDestroy: () => sending || acting.delete(key),
         buttons: {
             confirm: {
                 text: text('confirm'),
                 btnClass: 'btn-primary',
                 action() {
-                    if (!ask) return void send(data);
+                    // false keeps the box open: send() closes it.
+                    if (!ask) {
+                        send(this, data);
+                        return false;
+                    }
                     const value = this.$content.find('[data-ask]').val().trim();
                     if (ask.required && value === '') {
                         this.$content.find('[data-ask-note]').text(text('required'));
                         return false;
                     }
-                    send({ ...data, [ask.name]: value });
+                    send(this, { ...data, [ask.name]: value });
+                    return false;
                 },
             },
             cancel: { text: text('cancel') },
@@ -519,6 +555,8 @@ const rowAction = (table, { url, data = {}, confirm, ask = null, type = 'POST' }
 export default function installAdminTables(jQuery) {
     if (window.adminTables) return;
     $ = jQuery;
+    // jquery-confirm still calls it, and jQuery 4 took it out: without it no box opens.
+    $.trim ??= (value) => String(value ?? '').trim();
     listenToFilters();
     listenToErrors();
     window.adminTables = { exportMenu, rowAction };

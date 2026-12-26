@@ -2,6 +2,19 @@
 
 Until 1.0.0, a new minor version (0.2 to 0.3) may change how something works. This file says what to do then.
 
+## Unreleased
+
+- **Exports leave out hidden columns** (`visible: false`). To keep one, put `class="export"` on its `<th>`.
+- Two new texts for `lang/*.json`: `Please check` and
+  `The server did not say if it worked. Check the list before you try again.`
+
+Fixed:
+
+- With jQuery 4, which `npm install jquery` now installs, no confirm box or message opened.
+- A row action could be sent twice. Its box now stays open, with its buttons off, until the server answers.
+- A row action that worked, but was answered with nothing, was shown as an error. After an HTML page, a redirect or a lost
+  connection, the admin is now asked to check the list.
+
 ## 0.2.0 - 2026-12-25
 
 First public version. If you used 0.1:

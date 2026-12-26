@@ -19,6 +19,8 @@
         'error' => __('Error'),
         'required' => __('This field is required.'),
         'actionFailed' => __('Something went wrong. Please try again.'),
+        'unsure' => __('Please check'),
+        'actionUnsure' => __('The server did not say if it worked. Check the list before you try again.'),
     ]) }};
     window.adminTablesCurrency = {{ Js::from(trim((string) config('admin-tables.currency'))) }};
 </script>
