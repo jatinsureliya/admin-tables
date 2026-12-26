@@ -2,7 +2,7 @@
 
 Until 1.0.0, a new minor version (0.2 to 0.3) may change how something works. This file says what to do then.
 
-## Unreleased
+## 0.3.0 - 2026-12-26
 
 - **Exports leave out hidden columns** (`visible: false`). To keep one, put `class="export"` on its `<th>`.
 - Two new texts for `lang/*.json`: `Please check` and
