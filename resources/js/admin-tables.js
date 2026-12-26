@@ -550,14 +550,59 @@ const rowAction = (table, { url, data = {}, confirm, ask = null, type = 'POST' }
     });
 };
 
+/* ── settings ────────────────────────────────────────────────────────────── */
+
+/** How our admin tables look and behave. */
+const standard = {
+    serverSide: true,
+    processing: true,
+    responsive: true,
+    autoWidth: true,
+    pageLength: 25,
+    // Yajra allows 100 rows a page. For more, raise `max_length` in config/datatables.php too.
+    lengthMenu: [25, 50, 100],
+    pagingType: 'full_numbers',
+    order: [[0, 'desc']],
+    // Off unless the page turns it on, so no column is searched by accident. Not in columnDefs: a page's own would replace it.
+    column: { orderable: false, searchable: false },
+    layout: { topStart: ['pageLength', 'buttons'], topEnd: 'search', bottomStart: 'info', bottomEnd: 'paging' },
+    buttons: [],
+};
+
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/** Puts settings over others. Lists are replaced: $.extend(true, ...) would make [25, 50, 100, 100] of [10, 25, 50, 100]
+ * and [25, 50, 100]. It changes `current` itself, because DataTables keeps using that object. */
+export const changeSettings = (current, settings) => {
+    for (const [name, value] of Object.entries(settings)) {
+        if (isObject(value)) current[name] = changeSettings(isObject(current[name]) ? current[name] : {}, value);
+        else current[name] = Array.isArray(value) ? [...value] : value;
+    }
+    return current;
+};
+
+/** The standard settings and words, with the app's own over them. */
+export const settingsWith = (own, words = {}) => {
+    const settings = [standard, { language: words }, own === true ? {} : own].reduce(changeSettings, {});
+    const menu = settings.lengthMenu.flat();
+    // The app's own page sizes may not have ours.
+    if (own.pageLength === undefined && !menu.some((size) => (size.value ?? size) === settings.pageLength)) settings.pageLength = menu[0].value ?? menu[0];
+    return settings;
+};
+
 /* ── start ───────────────────────────────────────────────────────────────── */
 
-export default function installAdminTables(jQuery) {
+/**
+ * With `defaults`, every table on every page gets our standard settings: { defaults: true }, or { defaults: { pageLength: 50 } }
+ * to change some. Without it, DataTables' own settings stay.
+ */
+export default function installAdminTables(jQuery, { defaults = false } = {}) {
     if (window.adminTables) return;
     $ = jQuery;
     // jquery-confirm still calls it, and jQuery 4 took it out: without it no box opens.
     $.trim ??= (value) => String(value ?? '').trim();
     listenToFilters();
     listenToErrors();
+    if (defaults) changeSettings($.fn.dataTable.defaults, settingsWith(defaults, (window.adminTablesText || {}).table));
     window.adminTables = { exportMenu, rowAction };
 }

@@ -5,6 +5,8 @@ Filters, totals, exports and row actions for server-side admin tables. It adds t
 
 - A filter bar in Blade that reloads the table and is kept in the page address
 - One-line request filters and totals in the controller
+- Badges, dates, amounts, images and row buttons as ready-made columns, and drop-downs filled from the model
+- `Tag` for safe buttons, links, badges and images
 - Excel, CSV, PDF, Print and Copy of **every** filtered row, not just the page on screen
 - Confirm, send, and reload for row buttons such as Approve and Reject
 - A message with Retry, instead of a browser alert, when a list cannot load
@@ -218,6 +220,108 @@ class WithdrawalController
 
 Keep `type="module"`: Vite's script runs late, and a plain `<script>` would run before `$` exists.
 
+### Ready-made columns
+
+```php
+return DataTables::eloquent($query)
+    ->badge('status')                            // name and colour from Withdrawal::getStatusAll()
+    ->date(['created_at', 'paid_at'])            // 2026-12-26 10:30:00, or - when empty
+    ->money('amount')                            // 1,234.50
+    ->image('photo', fn (Withdrawal $row) => $row->photoUrl())
+    ->actions(fn (Withdrawal $row) => [
+        Tag::link(['url' => route('admin.withdrawals.show', $row), 'class' => 'primary', 'icon' => 'fas fa-eye', 'title' => __('View')]),
+        $row->status === 0 ? Tag::button(['id' => $row->id, 'class' => 'btn-danger btnReject', 'title' => __('Reject')]) : null,
+    ])
+    ->toJson();
+```
+
+- Each takes the place of the column's own value: the page writes `{ data: 'status' }`, and sorting uses the database column.
+  `as: 'status_tag'` adds a new column and leaves the old one.
+- Their HTML needs no `rawColumns()`. Text from the database stays escaped.
+- `badge()` can also get a function: `->badge('paid', fn ($row) => ['name' => $row->paid_at ? 'Paid' : 'Open', 'class' => 'info'])`.
+  Use it for a relation too: `fn ($row) => $row->user->getStatus()`.
+- A column made by a function cannot be searched or sorted by itself. To sort it by a database column, name that in the
+  page: `{ data: 'paid', name: 'paid_at' }`.
+- `actions()` sends its buttons as HTML. Make them with `Tag`; in HTML of your own, put `e()` around what people typed.
+- `date()` takes `format:` and `empty:`, `money()` takes `decimals:` and `empty:`. For the whole app, set `date_format` and
+  `decimals` in `config/admin-tables.php`.
+- Put `class="no-export"` on the `<th>` of an image column.
+
+### Lists on the model
+
+A drop-down and a badge read the same list, so write it once. `status` reads `getStatusAll()`, `pay_method` reads
+`getPayMethodAll()`:
+
+```php
+use Shree\AdminTables\HasLists;
+
+class Withdrawal extends Model
+{
+    use HasLists; // optional, for listed()
+
+    const STATUS_PENDING = 0;
+    const STATUS_APPROVED = 1;
+
+    public static function getStatusAll()
+    {
+        return collect([
+            ['id' => static::STATUS_PENDING, 'name' => __('Pending'), 'class' => 'warning'],
+            ['id' => static::STATUS_APPROVED, 'name' => __('Approved'), 'class' => 'success'],
+        ]);
+    }
+
+    public function getStatus()
+    {
+        return $this->listed('status'); // the row of this status, or '-' in red
+    }
+}
+```
+
+```blade
+<x-admin-tables::select name="status" :model="App\Models\Withdrawal::class" />
+```
+
+```php
+$this->filterLists($query, $request, ['status', 'type' => 'type_id']); // only values that are in the list
+```
+
+When the column has another name than the list, `badge('type_id', list: 'type')` names it. A drop-down's `name` is what
+`filterLists` looks for: `name="type"` above. For another name, `<x-admin-tables::select name="kind" list="type" ... />`
+goes with `['kind' => ['type_id', 'type']]`.
+
+### Tag
+
+```php
+use Shree\AdminTables\Tag;
+
+Tag::button(['id' => $row->id, 'class' => 'btn-danger btnReject', 'icon' => 'fas fa-times', 'title' => __('Reject')]);
+Tag::link(['url' => $url, 'class' => 'primary', 'title' => __('View'), 'target_blank' => true]);
+Tag::badge($order->getStatus());
+Tag::img(['url' => $url, 'alt' => $name, 'size' => 'small']);
+```
+
+- Everything is shown as text, so a name people typed cannot run as code. For HTML on purpose, pass `new HtmlString('...')`
+  as the `name` or `title`.
+- `icon` is the class of an icon, `'fas fa-times'`, or HTML, and `data_attribute` can be one string of attributes. Both go in as they are: never fill them with
+  what people typed. `data_attribute` as a list, `['url' => $url]`, is escaped.
+- A link to anything but http, https, mailto, tel or a path gets no `href`.
+- In a Blade page, print it with `{!! Tag::badge(...) !!}`.
+- To change how it looks, extend it, and name your class in `config/admin-tables.php` so the tables use it too:
+  `'tag' => App\Services\Tag::class`.
+
+### Standard settings
+
+`installAdminTables($, { defaults: true })` gives every table server-side loading, 25 rows, 25/50/100 rows to choose from,
+full page buttons, the first column in descending order and the usual layout. **Columns then sort and search only when the page says so**, with
+`orderable: true, searchable: true`, and `AsksAdminTables` needs `columnsAreOnByDefault()` returning `false`.
+
+- Change some for the whole app: `{ defaults: { pageLength: 50, lengthMenu: [50, 100, 250] } }`. A page can still change its own,
+  and move the parts around the table with `layout`: we use `topStart` (rows and buttons), `topEnd` (search), `bottomStart`
+  and `bottomEnd`.
+- For more than 100 rows, also raise `max_length` in `config/datatables.php`.
+- For columns that fold away on a phone, install and import `datatables.net-responsive-bs5`.
+- The words, such as Search and Next, come from `<x-admin-tables::texts />`.
+
 ### Filters
 
 - Filters are sent, reload the table and are kept in the page address without any script in the page.
@@ -265,7 +369,7 @@ that the table's JSON already holds, so leave out what an admin may not see with
 ## Languages
 
 The words come from Laravel's `__()`. Add them to `lang/*.json`: Reset, All, Period, Any date, Today, Last 7 days, This month,
-Last month, Chosen dates, From, To, and the sentences in `resources/views/components/dates.blade.php` and `texts.blade.php`.
+Last month, Chosen dates, From, To, and the words and sentences in `resources/views/components/dates.blade.php` and `texts.blade.php`.
 
 ## Limits
 

@@ -1,5 +1,7 @@
 <?php
 
+use Shree\AdminTables\Tag;
+
 return [
 
     /*
@@ -14,5 +16,18 @@ return [
      * null leaves every amount as the page shows it. Choose a sign only if all your amounts have the same currency.
      */
     'currency' => null,
+
+    /*
+     * How ->date() and ->money() show a value. Give a table its own with ->date('created_at', format: 'd/m/Y') and
+     * ->money('amount', decimals: 4).
+     */
+    'date_format' => 'Y-m-d H:i:s',
+    'decimals' => 2,
+
+    /*
+     * The class that makes the badges and images of a table. An app that extends it to change how they look names its own
+     * here: App\Services\Tag::class.
+     */
+    'tag' => Tag::class,
 
 ];

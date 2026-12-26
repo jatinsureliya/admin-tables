@@ -2,6 +2,21 @@
 
 Until 1.0.0, a new minor version (0.2 to 0.3) may change how something works. This file says what to do then.
 
+## 0.5.0 - not released yet
+
+Pages written for 0.4 work without a change. One thing to check: if your app added its own `badge`, `date`, `money`, `image`
+or `actions` to the table, as a macro or in a class that extends `AdminTable`, rename it. On a server, run
+`php artisan config:cache` again if you use it. New:
+
+- `Tag`: buttons, links, badges, icons and images that show what people typed as text.
+- Ready-made columns: `->badge()`, `->date()`, `->money()`, `->image()` and `->actions()`. They need no `rawColumns()`.
+- Lists on the model, such as `getStatusAll()`, fill a drop-down (`<x-admin-tables::select name="status" :model="..." />`),
+  colour a badge and check a filter (`filterLists()`). The trait `HasLists` gives a model `listed('status')`.
+- `installAdminTables($, { defaults: true })` gives every table our standard settings, and DataTables' words in the
+  admin's language.
+- New in `config/admin-tables.php`: `date_format`, `decimals` and `tag`.
+- An `HtmlString` in a column that is listed in `rawColumns()` now arrives as its HTML. It was sent as `{}`.
+
 ## 0.4.0 - 2026-12-26
 
 - `assertAdminTablesAnswer()` finds more tables, so it may now fail on, or list, tables it left out before.

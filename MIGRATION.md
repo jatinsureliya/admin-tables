@@ -19,6 +19,26 @@ few lists.
 
 Start with one simple list. Leave lists that move money or change accounts until last, and have them reviewed.
 
-## 3. Clean up
+## 3. Move your own Tag class
+
+If the app has a `Tag` with `generateButton()`, `generateFilledBadge()` and so on, empty it and let it extend the package's:
+
+```php
+namespace App\Services;
+
+class Tag extends \Shree\AdminTables\Tag {}
+```
+
+The HTML stays the same, but text is now escaped. Before you do this:
+
+1. Search for calls that pass HTML as `name` or `title`, and wrap it: `new HtmlString('<b>...</b>')`.
+2. Search for links to anything but a web address, `mailto:` or `tel:`, such as `javascript:void(0)` or `whatsapp:`. They get
+   no `href`. Use a button, or add the scheme: `protected const LINK_SCHEMES = ['http', 'https', 'mailto', 'tel', 'whatsapp'];`.
+3. Keep the methods only your class has. If one is called `link`, `icon` or `badge` and takes other parameters, rename it. A
+   method that replaces one of the package must be written the same way, `($data = [])`: no type, and with the default.
+4. If your class makes small buttons (`btn-xs`), add `protected const BUTTON_SIZE = 'btn-xs';`.
+5. Name the class in `config/admin-tables.php`: `'tag' => App\Services\Tag::class`.
+
+## 4. Clean up
 
 When no page uses them any more, delete your old filter components and export scripts.

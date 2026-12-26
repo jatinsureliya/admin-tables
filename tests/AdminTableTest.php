@@ -512,6 +512,16 @@ class AdminTableTest extends TestCase
         $this->assertStringContainsString('data-table-filter="date_from"', $html);
     }
 
+    public function test_the_layout_sends_datatables_own_words(): void
+    {
+        app('translator')->addLines(['*.No rows' => 'Keine "Zeilen"'], 'en');
+        preg_match('/adminTablesText = (.*);\n/', Blade::render('<x-admin-tables::texts />'), $script);
+
+        $this->assertStringContainsString('_START_ to _END_ of _TOTAL_', $script[1]);
+        $this->assertStringContainsString('Keine', $script[1]);
+        $this->assertStringContainsString('paginate', $script[1]);
+    }
+
     public function test_the_filter_bar_has_room_for_the_pages_own_buttons(): void
     {
         $with = Blade::render('<x-admin-tables::filters>x<x-slot:actions><a href="/add">Add</a></x-slot:actions></x-admin-tables::filters>');

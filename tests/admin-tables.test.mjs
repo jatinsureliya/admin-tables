@@ -1,7 +1,7 @@
 // Run: node --test tests/admin-tables.test.mjs   (Node 22.7 or newer)
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { datesAreReady, datesToSend, exportColumns, outcomeOf, safeCell, succeeded } from '../resources/js/admin-tables.js';
+import installAdminTables, { changeSettings, datesAreReady, datesToSend, exportColumns, outcomeOf, safeCell, settingsWith, succeeded } from '../resources/js/admin-tables.js';
 
 test('a cell in a file cannot run as a formula, and numbers stay numbers', () => {
     for (const formula of ['=HYPERLINK("http://evil.test")', '@SUM(A1)', '+cmd|x', '-2+3', '＝1+1', '＋1+cmd', '－1+cmd', '＠SUM(A1)']) {
@@ -68,4 +68,71 @@ test('files leave out the buttons, and hold an action column that is marked as d
 
 test('files leave out hidden columns, unless they are marked to keep', () => {
     assert.deepEqual(exportColumns(table(['id'], ['cost', '', false], ['phone', 'export', false], ['x', 'export no-export', false])), [0, 2]);
+});
+
+test('the standard settings, and what an app changes in them', () => {
+    const words = { search: 'Search:', paginate: { first: 'First', next: 'Next' } };
+    assert.equal(settingsWith(true, words).language.search, 'Search:');
+
+    const own = settingsWith({ lengthMenu: [10, 25], layout: { topEnd: null }, language: { search: 'Find:', paginate: { next: '>' } } }, words);
+    assert.deepEqual(own.lengthMenu, [10, 25]);
+    assert.equal(own.pageLength, 25);
+    assert.deepEqual(own.layout, { topStart: ['pageLength', 'buttons'], topEnd: null, bottomStart: 'info', bottomEnd: 'paging' });
+    assert.deepEqual(own.language, { search: 'Find:', paginate: { first: 'First', next: '>' } });
+
+    // One app's changes stay out of the next.
+    assert.deepEqual(settingsWith(true).lengthMenu, [25, 50, 100]);
+    assert.equal(settingsWith(true).layout.topEnd, 'search');
+    assert.equal(words.search, 'Search:');
+});
+
+test('the rows of a page are one of the sizes an app gives', () => {
+    assert.equal(settingsWith({ lengthMenu: [10, 20] }).pageLength, 10);
+    assert.equal(settingsWith({ lengthMenu: [{ label: 'All', value: -1 }] }).pageLength, -1);
+    assert.equal(settingsWith({ lengthMenu: [[10, 25], ['Ten', 'More']] }).pageLength, 25);
+    assert.equal(settingsWith({ lengthMenu: [10, 20], pageLength: 20 }).pageLength, 20);
+});
+
+/** What installAdminTables() needs of a page, and no more. */
+const install = (options) => {
+    const column = { orderable: true, searchable: true, className: '' };
+    const defaults = { column, lengthMenu: [10, 25, 50, 100], serverSide: false, stateSave: false, language: { search: 'x', zeroRecords: 'none', paginate: { next: 'x', last: 'Last' } } };
+    const jQuery = Object.assign(() => ({ on() { return this; } }), { fn: { dataTable: { defaults, ext: {} } } });
+    globalThis.document = { readyState: 'loading', addEventListener() {} };
+    globalThis.window = { adminTablesText: { table: { search: 'Search:', paginate: { next: 'Next' } } } };
+    installAdminTables(jQuery, options);
+    assert.ok(window.adminTables);
+    delete globalThis.document;
+    delete globalThis.window;
+    return { defaults, column };
+};
+
+test('without `defaults` the settings of DataTables stay', () => {
+    const untouched = { column: { orderable: true, searchable: true, className: '' }, lengthMenu: [10, 25, 50, 100], serverSide: false, stateSave: false, language: { search: 'x', zeroRecords: 'none', paginate: { next: 'x', last: 'Last' } } };
+    assert.deepEqual(install().defaults, untouched);
+    assert.deepEqual(install({}).defaults, untouched);
+});
+
+test('with `defaults` every table gets the standard ones', () => {
+    const { defaults, column } = install({ defaults: true });
+
+    assert.equal(defaults.serverSide, true);
+    assert.equal(defaults.stateSave, false);
+    // Lists are replaced, words are added to.
+    assert.deepEqual(defaults.lengthMenu, [25, 50, 100]);
+    assert.deepEqual(defaults.language, { search: 'Search:', zeroRecords: 'none', paginate: { next: 'Next', last: 'Last' } });
+    // DataTables holds on to this object, so it must be the one that changes.
+    assert.deepEqual(column, { orderable: false, searchable: false, className: '' });
+    assert.equal(defaults.column, column);
+    // A page's own columnDefs and layout would do nothing, or too much, with these.
+    assert.equal(defaults.columnDefs, undefined);
+    assert.equal(defaults.dom, undefined);
+});
+
+test('settings go over others without touching what they came from', () => {
+    const from = { list: [1], deep: { list: [2] } };
+    const to = changeSettings({}, from);
+    to.list.push(9);
+    to.deep.list.push(9);
+    assert.deepEqual(from, { list: [1], deep: { list: [2] } });
 });

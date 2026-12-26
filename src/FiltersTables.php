@@ -32,6 +32,32 @@ trait FiltersTables
         return $query;
     }
 
+    /**
+     * Exact matches on columns that have a list on the model. ['status', 'type' => 'description_id'] reads `status`, which
+     * must be in getStatusAll(), and `type`, which must be in getTypeAll(). When the request has another name than the list,
+     * give both: ['how' => ['description_id', 'type']]. A value that is not in the list gives no rows: MySQL would read "abc"
+     * as 0 and give the rows of that status.
+     *
+     * @param  array<int|string, string|array{string, string}>  $columns
+     */
+    protected function filterLists(Builder $query, Request $request, array $columns): Builder
+    {
+        foreach ($columns as $name => $column) {
+            $name = is_int($name) ? $column : $name;
+            [$column, $list] = is_array($column) ? $column : [$column, $name];
+            // Read even when nobody filters, so a list that does not exist shows at once.
+            $rows = Lists::rows($query->getModel()::class, $list);
+            $value = $request->input($name);
+
+            if (is_scalar($value) && (string) $value !== '') {
+                $row = $rows[Lists::key($value)] ?? null;
+                $query->whereIn($query->qualifyColumn($column), $row === null ? [] : [$row['id']]);
+            }
+        }
+
+        return $query;
+    }
+
     /** `date_from` and `date_to`, both included. Either may be empty. */
     protected function filterDates(Builder $query, Request $request, string $column = 'created_at'): Builder
     {

@@ -349,6 +349,13 @@ HTML is shown as text unless the column is named in `rawColumns`. Name `action` 
 
 An export gets the words without the HTML.
 
+If the column holds a number and the model has a list for it, such as `getStatusAll()`, write only `->badge('status')`: see
+[Lists on the model](../README.md#lists-on-the-model).
+
+### Dates, amounts, images and buttons
+
+See [Ready-made columns](../README.md#ready-made-columns).
+
 ### Row numbers
 
 ```php

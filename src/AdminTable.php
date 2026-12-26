@@ -10,18 +10,21 @@ use Throwable;
 use Yajra\DataTables\EloquentDataTable;
 
 /**
- * Yajra's Eloquent table with three additions:
+ * Yajra's Eloquent table with four additions:
  *
  * - Sorting by a relation joins its table. The joined id, name and dates would overwrite the row's own, so that join
  *   never changes what the query selects.
  * - ?export=rows sends up to 5,000 rows for a file the browser makes, without Yajra's cap on a page.
  * - ?export=csv sends every row the filters and the search leave, a part at a time, so a long list never has to fit
  *   in memory. resources/js/admin-tables.js asks for it and adds the headings.
+ * - badge(), date(), money(), image() and actions(), in ReadyColumns.
  *
  * Both exports are refused until the table or config/admin-tables.php allows them.
  */
 class AdminTable extends EloquentDataTable
 {
+    use ReadyColumns;
+
     private const ROWS_PER_PART = 1000;
 
     /** As many as the page exports by itself: exportLimit in admin-tables.js. */
