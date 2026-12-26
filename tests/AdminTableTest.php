@@ -4,8 +4,10 @@ namespace Shree\AdminTables\Tests;
 
 use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Route;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\ExpectationFailedException;
 use Shree\AdminTables\AdminTable;
 use Shree\AdminTables\FiltersTables;
 use Shree\AdminTables\Testing\AsksAdminTables;
@@ -29,15 +31,18 @@ class AdminTableTest extends TestCase
 
     private string $views = 'admin';
 
+    /** Views a test wrote itself. */
+    private ?string $folder = null;
+
     protected function adminViewsPath(): string
     {
-        return __DIR__."/Fixtures/views/$this->views";
+        return $this->folder ?? __DIR__."/Fixtures/views/$this->views";
     }
 
     /** The page in `admin` marks what sorts and searches with `true`, the one in `plain` what does not with `false`. */
     protected function columnsAreOnByDefault(): bool
     {
-        return $this->views === 'plain';
+        return $this->folder !== null || $this->views === 'plain';
     }
 
     private function csv(array $parameters = [], ?string $sortBy = null, string $columns = '1,2,3,4'): string
@@ -362,6 +367,119 @@ class AdminTableTest extends TestCase
         $this->assertSame([], $this->assertAdminTablesAnswer());
     }
 
+    /** @param  array<string, string>  $views  file name => text */
+    private function views(array $views): void
+    {
+        $this->folder = sys_get_temp_dir().'/admin-tables-views-'.bin2hex(random_bytes(6));
+        foreach ($views as $name => $text) {
+            File::ensureDirectoryExists(dirname("$this->folder/$name"));
+            File::put("$this->folder/$name.blade.php", $text);
+        }
+    }
+
+    protected function tearDown(): void
+    {
+        if ($this->folder !== null) {
+            File::deleteDirectory($this->folder);
+        }
+        parent::tearDown();
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function scripts(): array
+    {
+        $ajax = 'ajax: "{{ route(\'admin.payments.data\') }}"';
+
+        return [
+            'on one line' => ["$('#t').DataTable({ $ajax, columns: [{ data: 'id' }, { data: 'note' }] });"],
+            'new DataTable' => ["const t = new DataTable('#t', {\n $ajax,\n columns: [\n { data: 'id' },\n { data: 'note' },\n ],\n});"],
+            'a small d' => ["$('#t').dataTable({ $ajax, columns: [{ data: 'id' }, { data: 'note' }] });"],
+            'options before it' => ["$('#t').on('x', f).DataTable( {order: [[0, 'desc']], columns: [{data: 'id'}, {data: 'note'}], $ajax} );"],
+            'quoted names' => ["$('#t').DataTable({ \"ajax\": { \"url\": \"{{ route('admin.payments.data') }}\" }, \"columns\": [{ \"data\": \"id\" }, { \"data\": \"note\" }] });"],
+            'brackets, quotes and comments in it' => [<<<JS
+                $('#t').DataTable({
+                    // the member's list ]
+                    $ajax, /* columns: [ */
+                    columns: [
+                        { data: 'id', render: (d) => d.replace(/['"\]}]/g, '') + ' ]}' + d / 2 / 3 },
+                        {{-- don't { --}}
+                        { data: 'note', render: function (d) { return { a: { b: [d] } } && `\${d} }`; } },
+                    ],
+                });
+                JS],
+        ];
+    }
+
+    #[DataProvider('scripts')]
+    public function test_the_helper_reads_a_table_however_it_is_written(string $script): void
+    {
+        $this->payment();
+        $this->views(['list' => "<p>Don't</p><script>\n$script\n</script>"]);
+
+        $this->assertSame(['id', 'note'], array_column($this->adminTables()[self::TABLE] ?? [], 'data'));
+        $this->askTable(self::TABLE)->assertOk()->assertJsonCount(1, 'data');
+    }
+
+    public function test_the_helper_fails_on_a_route_that_does_not_exist(): void
+    {
+        $this->views(['members/list' => "$('#t').DataTable({ ajax: '{{ route('renamed') }}', columns: [{ data: 'id' }] });"]);
+
+        try {
+            $this->assertAdminTablesAnswer();
+        } catch (ExpectationFailedException $e) {
+            $this->assertStringContainsString('members/list.blade.php: there is no route renamed', $e->getMessage());
+
+            return;
+        }
+        $this->fail('The table was left out.');
+    }
+
+    public function test_the_helper_says_which_tables_it_could_not_read(): void
+    {
+        $this->payment();
+        $this->views([
+            'a' => "$('#t').DataTable({ ajax: '{{ route('admin.payments.data') }}', columns: [{ data: 'id' }] });",
+            'b' => "$('#t').DataTable({ ajax: '/admin/list', columns: [{ data: 'id' }] });",
+            'c' => "$('#t').DataTable({ ajax: '{{ route('admin.payments.data') }}', columns: columns });",
+            'd' => "$('#t').DataTable(options);",
+            'e' => "$('#t').DataTable().draw(); $('#t').DataTable({ paging: false });\n// $('#t').DataTable({ ajax: '/old' });",
+            'f' => "$('#t').DataTable({ ajax: '{{ route('admin.payments.data') }}', columns: [...columns] });",
+            'g' => "$('#t').DataTable({ ajax: '{{ route('admin.payments.data') }}', columns: [{ data: 'id' }]",
+        ]);
+
+        $this->assertSame([
+            'b.blade.php: its ajax does not use route()',
+            'c.blade.php: it has no columns list',
+            'd.blade.php: the options are not written inside DataTable(...)',
+            'f.blade.php: its columns are not written in the list',
+            'g.blade.php: the options are not written inside DataTable(...)',
+        ], $this->assertAdminTablesAnswer());
+        $this->askTable(self::TABLE)->assertOk();
+    }
+
+    public function test_the_helper_asks_every_table_of_a_route(): void
+    {
+        $this->payment();
+        $table = fn (string $column) => "$('#t').DataTable({ ajax: '{{ route('admin.payments.data') }}', columns: [{ data: '$column' }] });";
+        $this->views(['a' => $table('no_such_column'), 'b' => $table('id')]);
+
+        $this->expectException(ExpectationFailedException::class);
+        $this->expectExceptionMessage('a.blade.php: '.self::TABLE);
+        $this->assertAdminTablesAnswer();
+    }
+
+    public function test_the_helper_posts_to_tables_that_load_by_post(): void
+    {
+        $this->payment(['note' => 'a']);
+        $this->payment(['note' => 'b', 'status' => 1]);
+        Route::post('members/{member}/payments', fn (string $member) => DataTables::eloquent(Payment::query()->where('member_id', $member)->where('status', request('status', 0)))->toJson())->name('posted');
+        Route::getRoutes()->refreshNameLookups();
+        $this->views(['a' => "$('#t').DataTable({ ajax: { url: '{{ route('posted', \$member) }}', type: 'post' }, columns: [{ data: 'note' }] });"]);
+
+        $this->assertSame(['posted'], $this->assertAdminTablesAnswer());
+        $this->assertSame(['b'], array_column($this->askTable('posted', ['member' => 9000, 'status' => 1], '', 'note')->assertOk()->json('data'), 'note'));
+    }
+
     public function test_the_helper_can_read_columns_the_way_datatables_does(): void
     {
         $columns = fn (bool $on) => (new class($on)
@@ -377,7 +495,7 @@ class AdminTableTest extends TestCase
 
             public function read(): array
             {
-                return array_map(fn (array $column) => $column['orderable'].' '.$column['searchable'], $this->tableColumns("{ data: 'a' }, { data: 'b', orderable: false }, { data: 'c', searchable: true }"));
+                return array_map(fn (array $column) => $column['orderable'].' '.$column['searchable'], $this->tableColumns("{ data: 'a' }, { data: 'b', orderable: false }, { data: 'c', searchable: true }]"));
             }
         })->read();
 

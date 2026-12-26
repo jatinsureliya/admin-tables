@@ -16,8 +16,20 @@ trait AsksAdminTables
     /** @param  array<string, mixed>  $parameters  filters, and the route's own parameters */
     protected function askTable(string $route, array $parameters = [], string $search = '', ?string $sortBy = null, string $direction = 'asc'): TestResponse
     {
-        $columns = $this->adminTables()[$route] ?? null;
-        $this->assertNotNull($columns, "No view has a table for $route.");
+        $readable = array_filter($this->tablesInViews(), fn (array $table) => $table['columns'] !== null);
+        $table = array_column($readable, null, 'route')[$route] ?? null;
+        $this->assertNotNull($table, "No view has a table for $route.");
+
+        return $this->askFoundTable($table, $parameters, $search, $sortBy, $direction);
+    }
+
+    /**
+     * @param  array<string, mixed>  $table  one of tablesInViews()
+     * @param  array<string, mixed>  $parameters
+     */
+    private function askFoundTable(array $table, array $parameters, string $search, ?string $sortBy, string $direction): TestResponse
+    {
+        ['route' => $route, 'columns' => $columns] = $table;
         $order = [];
 
         if ($sortBy !== null) {
@@ -29,27 +41,51 @@ trait AsksAdminTables
             $order = ['order' => [['column' => $index, 'dir' => $direction]]];
         }
 
-        return $this->getJson(route($route, $parameters + $order + [
+        $request = $parameters + $order + [
             'draw' => 1,
             'start' => 0,
             'length' => 25,
             'search' => ['value' => $search, 'regex' => 'false'],
             'columns' => $columns,
-        ]));
+        ];
+
+        if ($table['method'] === 'GET') {
+            return $this->getJson(route($route, $request));
+        }
+
+        // Only the route's own parameters go in the address.
+        $address = array_intersect_key($parameters, array_flip(Route::getRoutes()->getByName($route)->parameterNames()));
+
+        return $this->json($table['method'], route($route, $address), array_diff_key($request, $address));
     }
 
     /**
-     * Loads, searches and sorts every table found in the views, and fails with the list of requests that broke.
+     * Loads, searches and sorts every table found in the views, and fails with the list of requests that broke. A table
+     * whose route does not exist counts as broken.
      *
-     * @return array<int, string> routes that were not asked, because they need parameters (a member's id, for example)
+     * @return array<int, string> tables that were not asked: a route that needs parameters (a member's id, for example), or
+     *                            the view and the reason why its table could not be read
      */
     protected function assertAdminTablesAnswer(): array
     {
         $skipped = $broken = [];
-        $tables = $this->adminTables();
+        $tables = $this->tablesInViews();
         $this->assertNotEmpty($tables, 'No tables were found in the views.');
 
-        foreach ($tables as $route => $columns) {
+        foreach ($tables as $table) {
+            ['route' => $route, 'columns' => $columns, 'view' => $view] = $table;
+
+            if ($columns === null) {
+                $skipped[] = "$view: {$table['problem']}";
+
+                continue;
+            }
+            if (! Route::has($route)) {
+                $broken[] = "$view: there is no route $route";
+
+                continue;
+            }
+
             $requests = [['', null, 'asc'], ['a', null, 'asc']];
             foreach ($columns as $column) {
                 if ($column['orderable'] === 'true') {
@@ -59,7 +95,7 @@ trait AsksAdminTables
 
             foreach ($requests as [$search, $sortBy, $direction]) {
                 try {
-                    $response = $this->askTable($route, ['date_from' => '2020-01-01', 'date_to' => '2030-01-01'], $search, $sortBy, $direction);
+                    $response = $this->askFoundTable($table, ['date_from' => '2020-01-01', 'date_to' => '2030-01-01'], $search, $sortBy, $direction);
                 } catch (UrlGenerationException) {
                     $skipped[] = $route;
 
@@ -67,32 +103,71 @@ trait AsksAdminTables
                 }
 
                 if ($response->status() !== 200 || $response->json('error') !== null || ! is_array($response->json('data'))) {
-                    $broken[] = trim("$route search='$search' sort=$sortBy $direction: {$response->status()} ".strtok((string) $response->json('error', $response->json('message')), "\n"));
+                    $broken[] = trim("$view: $route search='$search' sort=$sortBy $direction: {$response->status()} ".strtok((string) $response->json('error', $response->json('message')), "\n"));
                 }
             }
         }
 
         $this->assertSame([], $broken, "Tables that broke:\n".implode("\n", $broken));
 
-        return $skipped;
+        return array_values(array_unique($skipped));
     }
 
     /**
-     * Every `.DataTable({ ... })` in the admin views whose address is a named route.
+     * Every table in the admin views that can be asked.
      *
      * @return array<string, array<int, array<string, mixed>>> route name => columns
      */
     protected function adminTables(): array
     {
+        $tables = array_filter($this->tablesInViews(), fn (array $table) => $table['columns'] !== null && Route::has($table['route']));
+
+        return array_column($tables, 'columns', 'route');
+    }
+
+    /**
+     * Every server-side table in the admin views. One that could not be read has no columns, and says why.
+     *
+     * @return array<int, array{view: string, route: ?string, method: string, columns: ?array<int, array<string, mixed>>, problem: ?string}>
+     */
+    private function tablesInViews(): array
+    {
         $tables = [];
 
         foreach (File::allFiles($this->adminViewsPath()) as $file) {
-            foreach (array_slice(preg_split('/\.DataTable\(\s*\{/', $file->getContents()), 1) as $block) {
-                if (preg_match('/\bajax\b.*?\broute\(\s*[\'"]([^\'"]+)[\'"]/s', $block, $route)
-                    && preg_match('/\bcolumns\s*:\s*\[(.*?)\n\s*\]/s', $block, $list)
-                    && Route::has($route[1])) {
-                    $tables[$route[1]] = $this->tableColumns($list[1]);
+            foreach (PageScript::tables($file->getContents()) as $options) {
+                $table = ['view' => str_replace('\\', '/', $file->getRelativePathname()), 'route' => null, 'method' => 'GET', 'columns' => null, 'problem' => null];
+
+                if ($options === null) {
+                    $tables[] = ['problem' => 'the options are not written inside DataTable(...)'] + $table;
+
+                    continue;
                 }
+
+                $ajax = PageScript::option($options, 'ajax');
+                if ($ajax === null) {
+                    continue; // its rows are in the page
+                }
+
+                $columns = PageScript::option($options, 'columns') ?? '';
+                if (preg_match('/\broute\(\s*([\'"])(.+?)\1/', $ajax, $route)) {
+                    $table['route'] = $route[2];
+                }
+                if ($ajax[0] === '{') {
+                    $method = PageScript::text(PageScript::option($ajax, 'type') ?? PageScript::option($ajax, 'method'));
+                    $table['method'] = strtoupper($method ?? 'GET');
+                }
+
+                $table['problem'] = match (true) {
+                    $table['route'] === null => 'its ajax does not use route()',
+                    ! str_starts_with($columns, '[') => 'it has no columns list',
+                    default => null,
+                };
+                if ($table['problem'] === null) {
+                    $table['columns'] = $this->tableColumns(substr($columns, 1)) ?: null;
+                    $table['problem'] = $table['columns'] === null ? 'its columns are not written in the list' : null;
+                }
+                $tables[] = $table;
             }
         }
 
@@ -114,27 +189,25 @@ trait AsksAdminTables
         return true;
     }
 
-    /** @return array<int, array<string, mixed>> */
+    /**
+     * @param  string  $list  what follows the `[` of the columns list
+     * @return array<int, array<string, mixed>>
+     */
     private function tableColumns(string $list): array
     {
-        // One {...} per column; a render function may hold a pair of braces of its own.
-        preg_match_all('/\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\bdata\s*:(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}/s', $list, $objects);
+        $isOn = fn (string $option, string $object): string => match (PageScript::option($object, $option)) {
+            'true' => 'true',
+            'false' => 'false',
+            default => $this->columnsAreOnByDefault() ? 'true' : 'false',
+        };
 
-        $isOn = fn (string $option, string $object): string => preg_match("/\b$option\s*:\s*(true|false)/", $object, $said)
-            ? $said[1]
-            : ($this->columnsAreOnByDefault() ? 'true' : 'false');
-
-        return array_map(function (string $object) use ($isOn): array {
-            preg_match('/\bdata\s*:\s*[\'"]([^\'"]*)[\'"]/', $object, $data);
-            preg_match('/\bname\s*:\s*[\'"]([^\'"]*)[\'"]/', $object, $name);
-
-            return [
-                'data' => $data[1] ?? '',
-                'name' => $name[1] ?? '',
-                'searchable' => $isOn('searchable', $object),
-                'orderable' => $isOn('orderable', $object),
-                'search' => ['value' => '', 'regex' => 'false'],
-            ];
-        }, $objects[0]);
+        // DataTables counts every column, also one without data.
+        return array_map(fn (string $object): array => [
+            'data' => PageScript::text(PageScript::option($object, 'data')) ?? '',
+            'name' => PageScript::text(PageScript::option($object, 'name')) ?? '',
+            'searchable' => $isOn('searchable', $object),
+            'orderable' => $isOn('orderable', $object),
+            'search' => ['value' => '', 'regex' => 'false'],
+        ], array_values(array_filter(PageScript::parts($list), fn (string $part) => $part[0] === '{')));
     }
 }

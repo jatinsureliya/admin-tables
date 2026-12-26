@@ -285,7 +285,10 @@ $this->askTable('admin.withdrawals.data', ['date_from' => '2026-12-01'], sortBy:
 $skipped = $this->assertAdminTablesAnswer(); // loads, searches and sorts every table in resources/views/admin
 ```
 
-- It reads the columns out of the views, so the `columns` list must be in the page and its `ajax` must use `route()`.
+- It reads the columns out of the views, so the `columns` list must be in the page and its `ajax` must use `route()`. Tables
+  that load by POST work too.
+- It fails when a table's route does not exist. `$skipped` lists the tables it did not ask: routes that need parameters, and
+  tables it could not read, with the reason. To be sure none is left out, compare it: `$this->assertSame([], $skipped)`.
 - It reads each column's own `orderable` and `searchable`, not `columnDefs`. Write `orderable: false, searchable: false` in
   the column itself when its data is not a database column.
 - Views in another folder: add `adminViewsPath()` to the test and return that folder.

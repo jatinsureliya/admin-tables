@@ -2,6 +2,17 @@
 
 Until 1.0.0, a new minor version (0.2 to 0.3) may change how something works. This file says what to do then.
 
+## Unreleased
+
+- `assertAdminTablesAnswer()` finds more tables, so it may now fail on, or list, tables it left out before.
+
+Fixed:
+
+- It said nothing about tables with `columns: [...]` on one line, tables made with `new DataTable()`, and tables whose
+  route does not exist. The last now fail. A table it cannot read is in the list it returns, with the reason.
+- When two pages had a table on the same route, it asked only one of them.
+- `askTable()` and `assertAdminTablesAnswer()` got a 405 error from tables that load by POST.
+
 ## 0.3.0 - 2026-12-26
 
 - **Exports leave out hidden columns** (`visible: false`). To keep one, put `class="export"` on its `<th>`.
