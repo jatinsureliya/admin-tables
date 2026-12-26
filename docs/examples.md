@@ -1,0 +1,643 @@
+# Examples
+
+Copy what you need. Every example uses the same list of withdrawals, so you can put them together. Do the
+[install steps](../README.md#install) first.
+
+| I want to | Go to |
+|---|---|
+| Build one whole page, from route to buttons | [A complete page](#a-complete-page) |
+| Filter by status, amount or date | [Filters](#filters) |
+| Show the sum of all filtered rows | [Totals](#totals) |
+| Format, colour, search or number the columns | [Columns](#columns) |
+| Download Excel, CSV or PDF, print or copy | [Exports](#exports) |
+| Approve, reject or delete from a row | [Row actions](#row-actions) |
+| Put two lists on a page, or a list on a user's page | [Other kinds of lists](#other-kinds-of-lists) |
+| Show the words in another language | [Languages](#languages) |
+| Check that every list works | [Tests](#tests) |
+
+The examples expect this table and model:
+
+```php
+Schema::create('withdrawals', function (Blueprint $table) {
+    $table->id();
+    $table->foreignId('user_id')->constrained();
+    $table->decimal('amount', 12, 2);
+    $table->decimal('fee', 12, 2)->default(0);
+    $table->string('status')->default('pending'); // pending, approved, rejected
+    $table->string('note')->nullable();
+    $table->string('reason')->nullable();
+    $table->timestamp('paid_at')->nullable();
+    $table->timestamps();
+});
+```
+
+```php
+class Withdrawal extends Model
+{
+    public const STATUSES = ['pending' => 'Pending', 'approved' => 'Approved', 'rejected' => 'Rejected'];
+
+    protected $casts = ['paid_at' => 'datetime'];
+
+    public function user(): BelongsTo
+    {
+        return $this->belongsTo(User::class);
+    }
+}
+```
+
+## A complete page
+
+A list with three filters, a total, exports, and Approve and Reject buttons.
+
+**Routes**, in `routes/web.php`. Put your own admin check in the middleware.
+
+```php
+use App\Http\Controllers\Admin\WithdrawalController;
+
+Route::middleware('auth')->prefix('admin/withdrawals')->name('admin.withdrawals.')->group(function () {
+    Route::get('/', [WithdrawalController::class, 'index'])->name('index');
+    Route::get('data', [WithdrawalController::class, 'data'])->name('data');
+    Route::post('{withdrawal}/approve', [WithdrawalController::class, 'approve'])->name('approve');
+    Route::post('{withdrawal}/reject', [WithdrawalController::class, 'reject'])->name('reject');
+});
+```
+
+**Controller**, `app/Http/Controllers/Admin/WithdrawalController.php`:
+
+```php
+<?php
+
+namespace App\Http\Controllers\Admin;
+
+use App\Models\Withdrawal;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Shree\AdminTables\FiltersTables;
+use Yajra\DataTables\Facades\DataTables;
+
+class WithdrawalController
+{
+    use FiltersTables;
+
+    public function index()
+    {
+        return view('admin.withdrawals.index', ['statuses' => Withdrawal::STATUSES]);
+    }
+
+    public function data(Request $request): JsonResponse
+    {
+        $query = Withdrawal::query()->with('user:id,name');
+        $this->filterExact($query, $request, ['status']);
+        $this->filterAmount($query, $request);
+        $this->filterDates($query, $request);
+
+        return DataTables::eloquent($query)
+            ->allowExport()
+            ->editColumn('amount', fn (Withdrawal $withdrawal) => number_format((float) $withdrawal->amount, 2))
+            ->editColumn('created_at', fn (Withdrawal $withdrawal) => $withdrawal->created_at->format('d M Y H:i'))
+            ->addColumn('action', fn (Withdrawal $withdrawal) => view('admin.withdrawals.actions', ['withdrawal' => $withdrawal])->render())
+            ->withQuery('total', $this->totalOf('amount'))
+            ->toJson();
+    }
+
+    public function approve(Withdrawal $withdrawal): JsonResponse
+    {
+        return $this->decide($withdrawal, ['status' => 'approved'], 'Withdrawal approved.');
+    }
+
+    public function reject(Request $request, Withdrawal $withdrawal): JsonResponse
+    {
+        $request->validate(['reason' => ['required', 'string', 'max:200']]);
+
+        return $this->decide($withdrawal, ['status' => 'rejected', 'reason' => $request->input('reason')], 'Withdrawal rejected.');
+    }
+
+    /** Only a pending one can change, so two admins cannot both decide it. */
+    private function decide(Withdrawal $withdrawal, array $values, string $message): JsonResponse
+    {
+        $changed = Withdrawal::query()->whereKey($withdrawal->id)->where('status', 'pending')->update($values);
+
+        return $changed
+            ? response()->json(['message' => $message])
+            : response()->json(['message' => 'This withdrawal was already decided.'], 422);
+    }
+}
+```
+
+**Buttons of a row**, `resources/views/admin/withdrawals/actions.blade.php`:
+
+```blade
+@if ($withdrawal->status === 'pending')
+    <button type="button" class="btn btn-sm btn-success btnApprove" data-url="{{ route('admin.withdrawals.approve', $withdrawal) }}">{{ __('Approve') }}</button>
+    <button type="button" class="btn btn-sm btn-danger btnReject" data-url="{{ route('admin.withdrawals.reject', $withdrawal) }}">{{ __('Reject') }}</button>
+@endif
+```
+
+**Page**, `resources/views/admin/withdrawals/index.blade.php`, inside your admin layout:
+
+```blade
+<x-admin-tables::filters>
+    <x-admin-tables::select name="status" :label="__('Status')" :options="$statuses" selected="pending" />
+    <x-admin-tables::number name="amount_from" :label="__('Amount from')" />
+    <x-admin-tables::number name="amount_to" :label="__('Amount to')" />
+    <x-admin-tables::dates />
+</x-admin-tables::filters>
+
+<p>{{ __('Total') }}: <strong id="total"></strong></p>
+
+<table id="tblList" class="table">
+    <thead><tr><th>ID</th><th>User</th><th>Amount</th><th>Status</th><th>Created</th><th>Action</th></tr></thead>
+</table>
+
+<script type="module">
+    const table = $('#tblList').DataTable({
+        serverSide: true,
+        processing: true,
+        ajax: "{{ route('admin.withdrawals.data') }}",
+        order: [[0, 'desc']],
+        columns: [
+            { data: 'id' },
+            { data: 'user.name' },
+            { data: 'amount' },
+            { data: 'status' },
+            { data: 'created_at', searchable: false },
+            { data: 'action', orderable: false, searchable: false },
+        ],
+        layout: { topStart: 'buttons' },
+        buttons: adminTables.exportMenu(@js(__('Withdrawals'))),
+    });
+
+    table.on('draw', () => $('#total').text(table.ajax.json().total));
+
+    table.on('click', '.btnApprove', function () {
+        adminTables.rowAction(table, {
+            url: this.dataset.url,
+            confirm: @js(__('Approve this withdrawal?')),
+        });
+    });
+
+    table.on('click', '.btnReject', function () {
+        adminTables.rowAction(table, {
+            url: this.dataset.url,
+            confirm: @js(__('Reject this withdrawal?')),
+            ask: { name: 'reason', label: @js(__('Reason')), required: true },
+        });
+    });
+</script>
+```
+
+The examples below show only what changes from this page.
+
+## Filters
+
+The name of a filter in the page is the name the controller reads from the request. An empty filter is not applied.
+
+### Drop-down
+
+```blade
+<x-admin-tables::select name="status" :label="__('Status')" :options="['pending' => 'Pending', 'approved' => 'Approved']" />
+```
+
+```php
+$this->filterExact($query, $request, ['status']);
+```
+
+Open the page on one choice with `selected="pending"`. Leave out the "All" choice with `:all="false"`.
+
+### Drop-down filled from the database
+
+`user` is the name in the page, `user_id` the column:
+
+```blade
+<x-admin-tables::select name="user" :label="__('User')" :options="$users" />
+```
+
+```php
+// index()
+return view('admin.withdrawals.index', ['users' => User::orderBy('name')->pluck('name', 'id')]);
+
+// data()
+$this->filterExact($query, $request, ['status', 'user' => 'user_id']);
+```
+
+### Amount from and to
+
+```blade
+<x-admin-tables::number name="amount_from" :label="__('Amount from')" />
+<x-admin-tables::number name="amount_to" :label="__('Amount to')" />
+```
+
+```php
+$this->filterAmount($query, $request);        // the `amount` column
+$this->filterAmount($query, $request, 'fee'); // or another column
+```
+
+### Dates
+
+One tag gives a period (today, last 7 days, this month, last month), From and To:
+
+```blade
+<x-admin-tables::dates />
+```
+
+```php
+$this->filterDates($query, $request);            // the `created_at` column
+$this->filterDates($query, $request, 'paid_at'); // or another column
+```
+
+"Today" is the day in the app's `timezone`, in `config/app.php`.
+
+### A filter of your own
+
+The filter bar sends any name you choose. Read it in the controller yourself, here for a column of the user:
+
+```blade
+<x-admin-tables::select name="country" :label="__('Country')" :options="['IN' => 'India', 'SG' => 'Singapore']" />
+```
+
+```php
+$query->when($request->input('country'), fn ($query, $country) => $query->whereRelation('user', 'country', $country));
+```
+
+### A button in the filter bar
+
+```blade
+<x-admin-tables::filters>
+    <x-admin-tables::dates />
+    <x-slot:actions>
+        <a class="btn btn-sm btn-primary" href="{{ route('admin.withdrawals.create') }}">{{ __('Add') }}</a>
+    </x-slot:actions>
+</x-admin-tables::filters>
+```
+
+### A link that opens a filtered list
+
+Filters are kept in the page address, so a link can set them, for example from a dashboard:
+
+```blade
+<a href="{{ route('admin.withdrawals.index', ['status' => 'approved', 'date_from' => today()->toDateString()]) }}">
+    {{ __('Approved since today') }}
+</a>
+```
+
+For a list whose filters must stay out of the address, use `<x-admin-tables::filters :remember="false">`. Such links then
+do not work for it.
+
+## Totals
+
+A total counts every row that the filters and the search leave, on all pages.
+
+```php
+return DataTables::eloquent($query)
+    ->withQuery('total', $this->totalOf('amount'))    // "3,007.50"
+    ->withQuery('total_fee', $this->totalOf('fee', 0)) // no decimals: "120"
+    ->toJson();
+```
+
+```blade
+<p>{{ __('Total') }}: <strong id="total"></strong> {{ __('Fees') }}: <strong id="totalFee"></strong></p>
+```
+
+```js
+table.on('draw', () => {
+    const { total, total_fee } = table.ajax.json();
+    $('#total').text(total);
+    $('#totalFee').text(total_fee);
+});
+```
+
+## Columns
+
+### Search part of a text
+
+Yajra's own search treats a `%` that an admin types as "anything". `Like::contains()` takes it out:
+
+```php
+use Shree\AdminTables\Like;
+
+->filterColumn('note', fn ($query, $keyword) => $query->where('withdrawals.note', 'like', Like::contains($keyword)))
+```
+
+```js
+{ data: 'note' },
+```
+
+### A column of a relation
+
+Load the relation, and name the column with a dot. Searching and sorting work without more code:
+
+```php
+$query = Withdrawal::query()->with('user:id,name');
+```
+
+```js
+{ data: 'user.name' },
+```
+
+### A coloured status
+
+HTML is shown as text unless the column is named in `rawColumns`. Name `action` there too, or its buttons turn into text.
+
+```php
+->editColumn('status', function (Withdrawal $withdrawal) {
+    $colour = ['pending' => 'warning', 'approved' => 'success', 'rejected' => 'danger'][$withdrawal->status] ?? 'secondary';
+
+    return '<span class="badge text-bg-'.$colour.'">'.e(Withdrawal::STATUSES[$withdrawal->status] ?? $withdrawal->status).'</span>';
+})
+->rawColumns(['status', 'action'])
+```
+
+An export gets the words without the HTML.
+
+### Row numbers
+
+```php
+->addIndexColumn()
+```
+
+```js
+{ data: 'DT_RowIndex', orderable: false, searchable: false },
+```
+
+### A column that is not in the database
+
+It cannot be sorted or searched, so say so in the page:
+
+```php
+->addColumn('net', fn (Withdrawal $withdrawal) => number_format($withdrawal->amount - $withdrawal->fee, 2))
+```
+
+```js
+{ data: 'net', orderable: false, searchable: false },
+```
+
+## Exports
+
+### Allow them
+
+For one list:
+
+```php
+DataTables::eloquent($query)->allowExport()->toJson();
+```
+
+Or for every list in the app: run `php artisan vendor:publish --tag=admin-tables-config`, set `'export' => true` in
+`config/admin-tables.php`, and keep one list out with `->allowExport(false)`.
+
+### The Export button
+
+```js
+layout: { topStart: 'buttons' },
+buttons: adminTables.exportMenu('Withdrawals'),                          // Excel, CSV, PDF, Print and Copy
+```
+
+```js
+buttons: adminTables.exportMenu('Withdrawals', ['excel', 'csv']),        // only these two
+```
+
+### Choose the columns
+
+```blade
+<thead><tr>
+    <th class="no-export"></th>       {{-- a checkbox: never in the file --}}
+    <th>User</th>
+    <th>Amount</th>
+    <th class="export">Reason</th>    {{-- `visible: false` in the page, but in the file --}}
+    <th>Action</th>                   {{-- left out by itself --}}
+</tr></thead>
+```
+
+### Keep a value away from the browser
+
+A file can hold only what the list's JSON holds. Name what may be sent:
+
+```php
+->only(['id', 'user.name', 'amount', 'status', 'created_at', 'action'])
+```
+
+### Amounts with a currency sign
+
+`$1,234.50` is text to a spreadsheet. With the sign in `config/admin-tables.php`, Excel and CSV get the number 1234.50:
+
+```php
+'currency' => '$',
+```
+
+### More than 5,000 rows
+
+Only CSV can hold them, and the server makes it without the page's `render` functions. So format such a column in the
+controller:
+
+```php
+->editColumn('created_at', fn (Withdrawal $withdrawal) => $withdrawal->created_at->format('d M Y H:i'))
+```
+
+## Row actions
+
+`rowAction` asks, sends, shows the answer, and reloads the list on the same page.
+
+### Ask and send
+
+```js
+table.on('click', '.btnApprove', function () {
+    adminTables.rowAction(table, { url: this.dataset.url, confirm: 'Approve this withdrawal?' });
+});
+```
+
+### Ask for a text
+
+The text arrives in the request under the `name` you give it:
+
+```js
+adminTables.rowAction(table, {
+    url: this.dataset.url,
+    confirm: 'Reject this withdrawal?',
+    ask: { name: 'reason', label: 'Reason', maxlength: 100, required: true },
+});
+```
+
+### Send more values
+
+One route can then serve several buttons:
+
+```blade
+<button type="button" class="btn btn-sm btn-success btnStatus" data-url="{{ route('admin.withdrawals.status', $withdrawal) }}" data-status="approved">{{ __('Approve') }}</button>
+```
+
+```js
+table.on('click', '.btnStatus', function () {
+    adminTables.rowAction(table, {
+        url: this.dataset.url,
+        data: { status: this.dataset.status },
+        confirm: 'Change the status?',
+    });
+});
+```
+
+### Delete
+
+```php
+Route::delete('{withdrawal}', [WithdrawalController::class, 'destroy'])->name('destroy');
+```
+
+```js
+table.on('click', '.btnDelete', function () {
+    adminTables.rowAction(table, { url: this.dataset.url, type: 'DELETE', confirm: 'Delete this withdrawal?' });
+});
+```
+
+### What the controller answers
+
+```php
+return response()->json(['message' => 'Withdrawal approved.']);                  // green, with your message
+return response()->json(['message' => 'This one was already decided.'], 422);    // red, with your reason
+return response()->json(['success' => false, 'message' => 'The bank said no.']); // red, with your reason
+$request->validate(['reason' => ['required', 'max:200']]);                       // red, with the rule that failed
+```
+
+Any other failure, such as 403 or 500, shows "Something went wrong. Please try again." without technical details.
+
+## Other kinds of lists
+
+### Two lists on one page
+
+Give each filter bar the id of its own table:
+
+```blade
+<x-admin-tables::filters table="#tblPending">
+    <x-admin-tables::dates />
+</x-admin-tables::filters>
+<table id="tblPending" class="table"><thead><tr><th>ID</th><th>Amount</th></tr></thead></table>
+
+<x-admin-tables::filters table="#tblApproved">
+    <x-admin-tables::dates />
+</x-admin-tables::filters>
+<table id="tblApproved" class="table"><thead><tr><th>ID</th><th>Amount</th></tr></thead></table>
+
+<script type="module">
+    const columns = [{ data: 'id' }, { data: 'amount' }];
+    $('#tblPending').DataTable({ serverSide: true, ajax: "{{ route('admin.withdrawals.data', ['status' => 'pending']) }}", columns });
+    $('#tblApproved').DataTable({ serverSide: true, ajax: "{{ route('admin.withdrawals.data', ['status' => 'approved']) }}", columns });
+</script>
+```
+
+### The list of one user
+
+```php
+Route::get('admin/users/{user}/withdrawals', [UserWithdrawalController::class, 'data'])->name('admin.users.withdrawals');
+```
+
+```php
+public function data(Request $request, User $user): JsonResponse
+{
+    $query = Withdrawal::query()->whereBelongsTo($user); // not $user->withdrawals(): the filters take a query
+    $this->filterDates($query, $request);
+
+    return DataTables::eloquent($query)->toJson();
+}
+```
+
+```js
+ajax: "{{ route('admin.users.withdrawals', $user) }}",
+```
+
+### One row per user
+
+`totalOf()` refuses a query with `groupBy`. Put the grouped query inside another one, under the table's own name:
+
+```php
+$perUser = Withdrawal::query()
+    ->selectRaw('user_id, count(*) as times, sum(amount) as amount')
+    ->groupBy('user_id');
+$this->filterDates($perUser, $request);
+
+$query = Withdrawal::query()->fromSub($perUser, 'withdrawals')->select('withdrawals.*')->with('user:id,name');
+
+return DataTables::eloquent($query)
+    ->withQuery('total', $this->totalOf('amount'))
+    ->toJson();
+```
+
+```js
+columns: [
+    { data: 'user.name' },
+    { data: 'times' },
+    { data: 'amount' },
+],
+```
+
+## Languages
+
+Add the words to the language file of your app, here `lang/hi.json`:
+
+```json
+{
+    "Reset": "रीसेट",
+    "All": "सभी",
+    "Period": "अवधि",
+    "Today": "आज",
+    "Export": "निर्यात",
+    "Confirm": "पुष्टि करें",
+    "Cancel": "रद्द करें"
+}
+```
+
+The other words are in [dates.blade.php](../resources/views/components/dates.blade.php) and
+[texts.blade.php](../resources/views/components/texts.blade.php).
+
+## Tests
+
+This test opens, searches and sorts every list in `resources/views/admin`, and checks one filter:
+
+```php
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\User;
+use App\Models\Withdrawal;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Shree\AdminTables\Testing\AsksAdminTables;
+use Tests\TestCase;
+
+class AdminTablesTest extends TestCase
+{
+    use AsksAdminTables;
+    use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $user = User::factory()->create();
+        $this->actingAs($user);
+        Withdrawal::forceCreate(['user_id' => $user->id, 'amount' => 50, 'status' => 'pending']);
+        Withdrawal::forceCreate(['user_id' => $user->id, 'amount' => 70, 'status' => 'approved']);
+    }
+
+    public function test_every_list_answers(): void
+    {
+        $this->assertSame([], $this->assertAdminTablesAnswer());
+    }
+
+    public function test_the_status_filter(): void
+    {
+        $this->askTable('admin.withdrawals.data', ['status' => 'approved'], sortBy: 'amount')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('total', '70.00');
+    }
+}
+```
+
+The test reads the columns out of the page, and passes over a list that it cannot read. It reads a list when:
+
+- the page calls `.DataTable({`, not `new DataTable(`
+- `ajax` has `route('...')` with the name of a GET route
+- `columns: [` has each column on a line of its own, and the closing `]` on a new line, as in [A complete page](#a-complete-page)
+
+To be sure that a list is read, ask it by name with `askTable`, which fails if it is not found. A route that needs a value,
+such as a user's id, is returned by `assertAdminTablesAnswer()` as not asked. Ask it yourself:
+
+```php
+$this->askTable('admin.users.withdrawals', ['user' => $user->id])->assertOk();
+```

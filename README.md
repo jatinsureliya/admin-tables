@@ -71,6 +71,74 @@ installAdminTables($);
 
 Then run `npm run build`. On a server, run `composer install` first, because the script comes from `vendor`.
 
+## Quick start
+
+A list of users that loads, searches, sorts, filters by date and exports. In `routes/web.php`:
+
+```php
+use App\Http\Controllers\Admin\UserController;
+
+Route::middleware('auth')->group(function () {
+    Route::view('admin/users', 'admin.users')->name('admin.users');
+    Route::get('admin/users/data', [UserController::class, 'data'])->name('admin.users.data');
+});
+```
+
+In `app/Http/Controllers/Admin/UserController.php`:
+
+```php
+<?php
+
+namespace App\Http\Controllers\Admin;
+
+use App\Models\User;
+use Illuminate\Http\Request;
+use Shree\AdminTables\FiltersTables;
+use Yajra\DataTables\Facades\DataTables;
+
+class UserController
+{
+    use FiltersTables;
+
+    public function data(Request $request)
+    {
+        $query = User::query()->select('id', 'name', 'email');
+        $this->filterDates($query, $request);
+
+        return DataTables::eloquent($query)->allowExport()->toJson();
+    }
+}
+```
+
+In `resources/views/admin/users.blade.php`, inside your admin layout:
+
+```blade
+<x-admin-tables::filters>
+    <x-admin-tables::dates />
+</x-admin-tables::filters>
+
+<table id="tblList" class="table">
+    <thead><tr><th>ID</th><th>Name</th><th>Email</th></tr></thead>
+</table>
+
+<script type="module">
+    $('#tblList').DataTable({
+        serverSide: true,
+        ajax: "{{ route('admin.users.data') }}",
+        columns: [
+            { data: 'id' },
+            { data: 'name' },
+            { data: 'email' },
+        ],
+        layout: { topStart: 'buttons' },
+        buttons: adminTables.exportMenu('Users'),
+    });
+</script>
+```
+
+**More examples**, one for each kind of use, are in [docs/examples.md](docs/examples.md): a complete page with Approve and
+Reject, every filter, totals, columns, exports, row actions, two lists on a page, languages and tests.
+
 ## What installing it changes at once
 
 - Every `DataTables::eloquent()` table is answered by `AdminTable`. Same JSON, with one fix: a query without a `select`
@@ -103,6 +171,7 @@ class WithdrawalController
         return DataTables::eloquent($query)
             ->allowExport()
             ->filterColumn('note', fn ($query, $keyword) => $query->where('withdrawals.note', 'like', Like::contains($keyword)))
+            ->addColumn('action', fn (Withdrawal $withdrawal) => '<button type="button" class="btn btn-sm btn-danger btnReject" data-url="'.route('admin.withdrawals.reject', $withdrawal).'">Reject</button>')
             ->withQuery('total', $this->totalOf('amount')) // all filtered rows, not one page
             ->toJson();
     }
