@@ -35,7 +35,7 @@
                 </label>
             @endforeach
         </div>
-        <select multiple hidden data-table-filter="{{ $name }}" data-all="{{ __('All') }}" data-chosen="{{ __(':count chosen') }}">
+        <select multiple hidden data-table-filter="{{ $name }}" aria-label="{{ $label }}" data-all="{{ __('All') }}" data-chosen="{{ __(':count chosen') }}">
             @foreach ($options as $value => $text)
                 <option value="{{ $value }}" @selected(in_array((string) $value, $opensOn, true))>{{ $text }}</option>
             @endforeach

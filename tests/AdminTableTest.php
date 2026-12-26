@@ -11,6 +11,7 @@ use PHPUnit\Framework\ExpectationFailedException;
 use Shree\AdminTables\AdminTable;
 use Shree\AdminTables\FiltersTables;
 use Shree\AdminTables\Testing\AsksAdminTables;
+use Shree\AdminTables\Tests\Fixtures\Hit;
 use Shree\AdminTables\Tests\Fixtures\Member;
 use Shree\AdminTables\Tests\Fixtures\Payment;
 use Shree\AdminTables\Tests\Fixtures\PaymentController;
@@ -174,6 +175,76 @@ class AdminTableTest extends TestCase
         $this->assertSame('3,007.50', $this->askTable(self::TABLE, ['start' => 25], '', 'member.name')->json('total'));
         $this->assertSame('300.75', $this->askTable(self::TABLE, [], 'first')->json('total'));
         $this->assertSame('0.00', $this->askTable(self::TABLE, ['status' => '1'])->json('total'));
+    }
+
+    /** @return array<string, array{callable}> */
+    public static function sortings(): array
+    {
+        $sorted = fn (string $column, string $direction) => ['columns' => [['data' => $column, 'name' => $column, 'orderable' => 'true', 'searchable' => 'false', 'search' => ['value' => '']]], 'order' => [['column' => 0, 'dir' => $direction]]];
+
+        return [
+            'up' => [fn () => DataTables::eloquent(Payment::query()), $sorted('status', 'asc'), 'asc'],
+            'down' => [fn () => DataTables::eloquent(Payment::query()), $sorted('status', 'desc'), 'desc'],
+            'by a relation' => [fn () => DataTables::eloquent(Payment::query()->with('member')), $sorted('member.name', 'desc'), 'desc'],
+            'nulls last' => [fn () => DataTables::eloquent(Payment::query())->orderColumn('note', 'note is null $1'), $sorted('note', 'desc'), 'desc'],
+            'the list\'s own order' => [fn () => DataTables::eloquent(Payment::query()->latest()), [], 'desc'],
+            'the list\'s own order before the asked one' => [fn () => DataTables::eloquent(Payment::query()->latest()), $sorted('status', 'asc'), 'desc'],
+            'its own sorting' => [fn () => DataTables::eloquent(Payment::query())->order(fn ($query) => $query->orderBy('status', 'desc')), $sorted('status', 'asc'), 'desc'],
+            'no order at all' => [fn () => DataTables::eloquent(Payment::query()), [], 'asc'],
+            'by the key itself' => [fn () => DataTables::eloquent(Payment::query()), $sorted('id', 'desc'), 'desc'],
+        ];
+    }
+
+    #[DataProvider('sortings')]
+    public function test_every_row_is_on_one_page_when_all_sort_alike(callable $list, array $asked, string $direction): void
+    {
+        $member = $this->member();
+        DB::table('payments')->insert(array_fill(0, 60, ['member_id' => $member->id, 'amount' => 1, 'created_at' => '2026-12-10']));
+        Route::get('admin/alike', fn () => $list()->withQuery('amount', fn ($query) => $query->sum('amount'))->toJson());
+
+        $ids = [];
+        for ($start = 0; $start < 60; $start += 7) {
+            $answer = $this->getJson('admin/alike?'.http_build_query($asked + ['draw' => 1, 'start' => $start, 'length' => 7]))->assertOk();
+            array_push($ids, ...array_column($answer->json('data'), 'id'));
+        }
+
+        $all = DB::table('payments')->orderBy('id', $direction)->pluck('id')->all();
+        $this->assertSame($all, $ids);
+
+        // The file has the order of the page.
+        $csv = $this->get('admin/alike?'.http_build_query(['export' => 'csv', 'export_columns' => '1', 'columns' => ($asked['columns'] ?? [['data' => 'status']]) + [1 => ['data' => 'id']]] + $asked))->assertOk()->streamedContent();
+        $this->assertSame([...array_map('strval', $all), '#complete'], explode("\n", trim($csv)));
+    }
+
+    public function test_lists_that_cannot_sort_by_a_key_still_load(): void
+    {
+        $member = $this->member();
+        $this->payment(['member_id' => $member->id]);
+        Hit::create(['member_id' => 1, 'friend_id' => 2]);
+        $twoKeys = new class extends Hit
+        {
+            protected $primaryKey = ['member_id', 'friend_id'];
+        };
+
+        foreach ([
+            'grouped' => fn () => Payment::query()->selectRaw('member_id, count(*) as n')->groupBy('member_id'),
+            'distinct' => fn () => Payment::query()->select('member_id')->distinct(),
+            'distinct written by hand' => fn () => Payment::query()->selectRaw('distinct member_id'),
+            'united' => fn () => Payment::query()->select('member_id')->union(Payment::query()->select('member_id')->getQuery()),
+            'an alias' => fn () => Payment::query()->from('payments as p')->select('p.member_id'),
+            'no key' => fn () => Hit::query(),
+            'a key of two columns' => fn () => $twoKeys->newQuery(),
+        ] as $what => $query) {
+            Route::get('admin/keyless', fn () => DataTables::eloquent($query())->toJson());
+            // SQLite forgives such an order, MySQL does not.
+            $table = DataTables::eloquent($query());
+            $table->ordering();
+            $this->assertStringNotContainsString('order by', $table->getQuery()->toSql(), $what);
+            foreach (['', '&export=csv&export_columns=0'] as $export) {
+                $answer = $this->get('admin/keyless?columns[0][data]=member_id'.$export)->assertOk();
+                $export === '' ? $this->assertCount(1, $answer->json('data'), $what) : $this->assertStringEndsWith("#complete\n", $answer->streamedContent(), $what);
+            }
+        }
     }
 
     public function test_the_csv_holds_every_filtered_row_once_and_in_order(): void

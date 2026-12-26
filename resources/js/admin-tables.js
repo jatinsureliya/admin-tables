@@ -46,6 +46,10 @@ const text = (key) =>
         selected: ':count selected',
         selectPage: 'Select all rows on this page',
         clear: 'Clear',
+        from: 'from :from',
+        upTo: 'up to :to',
+        fromTo: ':from to :to',
+        removeFilter: 'Remove the filter :name',
     }[key];
 
 /** jquery-confirm reads titles and content as HTML, and messages can hold names people typed. */
@@ -111,40 +115,98 @@ const datesAreTyped = (dates) => Object.values(dates).every((date) => !date || d
 /** Dates a list can be asked for. */
 export const datesAreReady = (dates) => datesAreTyped(dates) && !datesWrongWay(dates);
 
-const datesOf = (bar) => Object.fromEntries(inputsOf(bar).filter('[type=date]').toArray().map((input) => [nameOf(input), input.value]));
+/** Whether two numbers can be asked for. */
+export const numbersAreReady = (from, to) => from === '' || to === '' || Number(from) <= Number(to);
 
 /** Until the dates in the boxes are ready, sorting and paging go on with the last ones sent, or with none. */
 export const datesToSend = (dates, last) => (datesAreReady(dates) ? dates : last || Object.fromEntries(Object.keys(dates).map((name) => [name, ''])));
 
-/** The dates each bar last sent. */
-const sentDates = new WeakMap();
+/**
+ * The From and To boxes of a bar: { part, name, from, to, kind }. <x-admin-tables::dates> and <x-admin-tables::range> mark
+ * theirs. In a bar written by hand it is only date_from and date_to: other boxes are never paired by their names, but each
+ * date box of its own still waits until its year is typed.
+ */
+const rangesOf = (bar) => {
+    const marked = $(bar).find('[data-filter-range]').toArray();
+    const boxes = inputsOf(bar).toArray();
+    const named = (list, name) => list.find((input) => nameOf(input) === name);
+    const ranges = marked.map((part) => {
+        const name = part.getAttribute('data-filter-range');
+        const own = inputsOf(part).toArray();
+        const [from, to] = [named(own, `${name}_from`), named(own, `${name}_to`)];
+        return { part, name, from, to, kind: (from || to)?.type };
+    });
+
+    const loose = boxes.filter((input) => !input.closest('[data-filter-range]'));
+    const [from, to] = [named(loose, 'date_from'), named(loose, 'date_to')];
+    if (from || to) ranges.push({ part: bar, name: 'date', from, to, kind: (from || to).type === 'date' ? 'date' : null });
+    const alone = loose.filter((input) => input.type === 'date' && input !== from && input !== to);
+
+    return [...ranges, ...alone.map((input) => ({ part: bar, name: nameOf(input), from: input, kind: 'date', alone: true }))].filter((range) => range.from || range.to);
+};
+
+/** What belongs to a range in the page, such as its note. A bar's own does not reach into the marked ones. */
+const inRange = ({ part, alone }, selector) => (alone ? $() : $(part).find(selector).filter((i, element) => (element.closest('[data-filter-range]') || part) === part));
+
+const pairOf = ({ from, to }) => ({ date_from: from?.value ?? '', date_to: to?.value ?? '' });
+
+const isWrongWay = (range) => {
+    const pair = pairOf(range);
+    if (range.kind === 'date') return datesWrongWay(pair);
+    return range.kind === 'number' && !numbersAreReady(pair.date_from, pair.date_to);
+};
+
+/** What each range last sent, by its first box. */
+const sentRanges = new WeakMap();
+
+/** Each range stands alone: one that is not ready goes on with what it last sent, and holds back no other filter. */
+const rangeToSend = (range) => {
+    const key = range.from || range.to;
+    const pair = pairOf(range);
+    let send = pair;
+    if (range.kind === 'date') send = datesToSend(pair, sentRanges.get(key));
+    else if (isWrongWay(range)) send = sentRanges.get(key) || { date_from: '', date_to: '' };
+    sentRanges.set(key, send);
+    return send;
+};
 
 /** What to ask the server for. */
 const valuesOf = (bar) => {
-    const dates = datesToSend(datesOf(bar), sentDates.get(bar));
-    sentDates.set(bar, dates);
-    return { ...Object.fromEntries(inputsOf(bar).toArray().map((input) => [nameOf(input), valueOf(input)])), ...dates };
+    const values = Object.fromEntries(inputsOf(bar).toArray().map((input) => [nameOf(input), valueOf(input)]));
+    for (const range of rangesOf(bar)) {
+        const { date_from: from, date_to: to } = rangeToSend(range);
+        if (range.from) values[nameOf(range.from)] = from;
+        if (range.to) values[nameOf(range.to)] = to;
+    }
+    return values;
 };
 
-/** Says so when From is after To. */
-const showDatesNote = (bar) => {
-    const wrong = datesWrongWay(datesOf(bar));
-    $(bar).find('[data-dates-note]').prop('hidden', !wrong);
+/** Says so when From is after To. The note may be folded away: then its part opens. */
+const showRangeNote = (range) => {
+    const wrong = isWrongWay(range);
+    inRange(range, '[data-dates-note]').prop('hidden', !wrong);
+    const fold = (range.from || range.to).closest('[data-filters-fold]');
+    // By its own button: not every app gives the page a Bootstrap object.
+    if (wrong && fold && !fold.classList.contains('show')) fold.closest('.admin-table-filters').querySelector('[data-filters-more]').click();
     return wrong;
 };
 
-/** Shows the period that belongs to the two dates. */
-const showPeriod = (bar) => {
-    const from = $(bar).find('[data-table-filter="date_from"]').val();
-    const to = $(bar).find('[data-table-filter="date_to"]').val();
-    $(bar).find('[data-filter-period]').each(function () {
+const boxesOf = (range) => inRange(range, '[data-range-box]');
+
+/** Shows the period that belongs to the two dates. Compact From and To are only there for dates that are no period; while
+ * someone types in them (`keep`), they stay. */
+const showPeriod = (range, keep = false) => {
+    const { date_from: from, date_to: to } = pairOf(range);
+    const compact = range.part.hasAttribute('data-compact');
+    inRange(range, '[data-filter-period]').each(function () {
         const match = [...this.options].find((option) => option.value !== 'custom' && option.dataset.from === from && option.dataset.to === to);
-        this.value = match ? match.value : 'custom';
+        this.value = match && !(compact && keep && !boxesOf(range).hasClass('d-none')) ? match.value : 'custom';
+        if (compact) boxesOf(range).toggleClass('d-none', this.value !== 'custom');
     });
 };
 
 const applyFilters = (bar) => {
-    showDatesNote(bar);
+    rangesOf(bar).forEach(showRangeNote);
     const table = $($(bar).attr('data-table'));
     if (table.length && $.fn.dataTable.isDataTable(table)) table.DataTable().draw();
 };
@@ -162,8 +224,10 @@ const readAddress = () => {
             // The browser refills boxes on reload and Back; the address decides instead.
             setValue(this, (remembers(bar) ? valueInAddress(address, addressName(bar, this), this) : null) ?? openingValue(this));
         });
-        showPeriod(bar);
-        showDatesNote(bar);
+        for (const range of rangesOf(bar)) {
+            showPeriod(range);
+            showRangeNote(range);
+        }
     });
 };
 
@@ -231,7 +295,98 @@ const listenToChoices = () => {
         });
 };
 
-/** Each bar's wait after a typed date. */
+/* The label of each filter that is on, and the number on the "More filters" button. */
+
+/** "10 to 50", "from 10" or "up to 50". */
+export const rangeText = (from, to, words) => {
+    const sentence = from === '' ? words.upTo : to === '' ? words.from : words.fromTo;
+    return sentence.replace(/:(from|to)/g, (word, end) => (end === 'from' ? from : to));
+};
+
+export const isOn = (value) => (Array.isArray(value) ? value.length > 0 : value !== '');
+
+/** A label can be written around its own box. */
+const nameShown = (input) => $(input.labels?.[0]).clone().find('select, input, textarea, button').remove().end().text().trim() || input.getAttribute('aria-label') || nameOf(input);
+
+/** What a filter's value is called in the page. A value that came from the address stays text: only .text() shows it. */
+const textShown = (input, value) => {
+    if (input.tagName !== 'SELECT') return value;
+    const names = [...input.options].filter((option) => [value].flat().includes(option.value)).map((option) => option.text);
+    return input.multiple ? choicesText(names, input.dataset) : names.join('');
+};
+
+/** The filters that are on, in the order of the page: { name, text, inputs, canGo }. */
+const filtersOn = (bar, values) => {
+    const ranges = rangesOf(bar).filter((range) => !range.alone);
+    const found = [];
+    inputsOf(bar).each(function () {
+        const range = ranges.find(({ from, to }) => from === this || to === this);
+        if (!range) {
+            const value = values[nameOf(this)];
+            const canGo = this.tagName !== 'SELECT' || this.multiple || [...this.options].some((option) => option.value === '');
+            if (this.type !== 'hidden' && isOn(value)) found.push({ name: nameShown(this), text: textShown(this, value), inputs: [this], canGo });
+            return;
+        }
+        if (this !== (range.from || range.to)) return;
+        const [from, to] = [range.from, range.to].map((input) => (input ? values[nameOf(input)] : ''));
+        if (from === '' && to === '') return;
+        const periods = inRange(range, '[data-filter-period]').first();
+        const period = periods.find('option').toArray().find((option) => option.value !== 'custom' && option.dataset.from === from && option.dataset.to === to);
+        const name = range.part.getAttribute('data-filter-label') || (periods.length ? nameShown(periods[0]) : nameShown(this));
+        found.push({ name, text: period ? period.text : rangeText(from, to, { from: text('from'), upTo: text('upTo'), fromTo: text('fromTo') }), inputs: [range.from, range.to].filter(Boolean), canGo: true });
+    });
+    return found;
+};
+
+/** Sets one filter to "All", and leaves the keyboard at the next label. */
+const removeFilter = (bar, inputs, button) => {
+    const buttons = () => $(bar).find('[data-filters-labels] button:not([hidden])');
+    const place = buttons().index(button);
+    for (const input of inputs) setValue(input, input.multiple ? [] : '');
+    const range = rangesOf(bar).find(({ from, to }) => inputs.includes(from) || inputs.includes(to));
+    if (range) {
+        clearTimeout(typing.get(inputs[0]));
+        showPeriod(range);
+    }
+    applyFilters(bar);
+    const left = buttons();
+    (left[Math.min(place, left.length - 1)] || $(bar).find('[data-filters-more], [data-filters-reset]')[0])?.focus();
+};
+
+/** The label of each filter that is on, by its first box. */
+const labels = new WeakMap();
+
+const newLabel = (bar, name, inputs) => {
+    const button = $('<button type="button" class="btn-close ms-2 align-middle" style="font-size: .6em"></button>')
+        .attr('aria-label', text('removeFilter').replace(':name', () => name))
+        // Leaving a box where someone just typed would add its label now, and push this button away from under the mouse.
+        .on('mousedown', (event) => event.preventDefault())
+        .on('click', (event) => removeFilter(bar, inputs, event.currentTarget));
+    return $('<span class="badge text-bg-light border fw-normal me-2 mb-1"></span>').append('<span class="align-middle"></span>', button)[0];
+};
+
+/** Only a bar with folded filters has a place for labels. `values` is what the list was asked for. A label that is there
+ * stays the same element, so a reload does not take the keyboard away from it. */
+const showLabels = (bar, values) => {
+    const place = $(bar).find('[data-filters-labels]');
+    if (!place.length) return;
+    const on = filtersOn(bar, values);
+    const folded = on.filter(({ inputs }) => inputs[0].closest('[data-filters-fold]')).length;
+    $(bar).find('[data-filters-count]').text(folded ? `(${folded})` : '');
+
+    const shown = on.map(({ name, text: chosen, inputs, canGo }) => {
+        const label = labels.get(inputs[0]) || newLabel(bar, name, inputs);
+        labels.set(inputs[0], label);
+        $(label).children('span').text(`${name}: ${chosen}`);
+        $(label).children('button').prop('hidden', !canGo);
+        return label;
+    });
+    place.prop('hidden', on.length === 0).children().not(shown).detach();
+    // Both are in the order of the page, so only new ones have to be put in.
+    shown.forEach((label, at) => place[0].children[at] !== label && place[0].insertBefore(label, place[0].children[at] ?? null));
+};
+
+/** Each range's wait after a typed date, by its first box. */
 const typing = new WeakMap();
 
 const listenToFilters = () => {
@@ -240,32 +395,43 @@ const listenToFilters = () => {
             barsOf(event.target).each(function () {
                 const values = valuesOf(this);
                 Object.assign(data, values);
+                showLabels(this, values);
                 if (remembers(this)) writeAddress(this, values);
             });
         })
         .on('change', '.admin-table-filters [data-filter-period]', function () {
             const bar = this.closest('.admin-table-filters');
+            const range = rangesOf(bar).find((one) => !one.alone && inRange(one, '[data-filter-period]').is(this));
             const { from, to } = this.selectedOptions[0].dataset;
-            clearTimeout(typing.get(bar));
-            $(bar).find('[data-table-filter="date_from"]').val(from);
-            $(bar).find('[data-table-filter="date_to"]').val(to);
+            if (!range) return;
+            boxesOf(range).toggleClass('d-none', range.part.hasAttribute('data-compact') && this.value !== 'custom');
+            // "Chosen dates" only shows the boxes, with the dates that were there.
+            if (this.value === 'custom') return;
+            clearTimeout(typing.get(range.from || range.to));
+            // A menu written by hand may leave them out for "Any date".
+            if (range.from) range.from.value = from ?? '';
+            if (range.to) range.to.value = to ?? '';
             applyFilters(bar);
         })
         .on('change', '.admin-table-filters [data-table-filter]', function () {
             const bar = this.closest('.admin-table-filters');
-            if (this.type !== 'date') return applyFilters(bar);
+            const range = rangesOf(bar).find(({ from, to }) => from === this || to === this);
+            if (range?.kind !== 'date') return void ((range && showRangeNote(range)) || applyFilters(bar));
 
-            showPeriod(bar);
-            clearTimeout(typing.get(bar));
-            if (datesAreTyped(datesOf(bar))) typing.set(bar, setTimeout(() => showDatesNote(bar) || applyFilters(bar), 400));
+            const key = range.from || range.to;
+            showPeriod(range, true);
+            clearTimeout(typing.get(key));
+            if (datesAreTyped(pairOf(range))) typing.set(key, setTimeout(() => showRangeNote(range) || applyFilters(bar), 400));
         })
         .on('click', '.admin-table-filters [data-filters-reset]', function () {
             const bar = this.closest('.admin-table-filters');
-            clearTimeout(typing.get(bar));
             inputsOf(bar).each(function () {
                 setValue(this, openingValue(this));
             });
-            showPeriod(bar);
+            for (const range of rangesOf(bar)) {
+                clearTimeout(typing.get(range.from || range.to));
+                showPeriod(range);
+            }
             const table = $($(bar).attr('data-table'));
             if (table.length && $.fn.dataTable.isDataTable(table)) table.DataTable().search('');
             applyFilters(bar);

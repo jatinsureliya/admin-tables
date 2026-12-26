@@ -233,6 +233,18 @@ $this->filterAmount($query, $request);        // the `amount` column
 $this->filterAmount($query, $request, 'fee'); // or another column
 ```
 
+For more than one number on a page, or a number of a relation, both ends are one tag with a name of its own:
+
+```blade
+<x-admin-tables::range name="fee" :label="__('Fee')" />
+<x-admin-tables::range name="credit" :label="__('Credit')" />
+```
+
+```php
+// fee_from and fee_to, credit_from and credit_to. A user without a wallet row counts as 0.
+$this->filterRange($query, $request, ['fee', 'credit' => 'user.wallet.balance'], emptyIs: 0);
+```
+
 ### Dates
 
 One tag gives a period (today, last 7 days, this month, last month), From and To:
@@ -247,6 +259,33 @@ $this->filterDates($query, $request, 'paid_at'); // or another column
 ```
 
 "Today" is the day in the app's `timezone`, in `config/app.php`.
+
+A second pair of dates gets a name. `compact` shows only the period until "Chosen dates" is picked:
+
+```blade
+<x-admin-tables::dates name="paid" :label="__('Paid')" compact />
+<x-admin-tables::dates name="joined" :label="__('User joined')" compact />
+```
+
+```php
+$this->filterDates($query, $request, 'paid_at', 'paid');           // paid_from and paid_to
+$this->filterDates($query, $request, 'user.created_at', 'joined'); // of a relation
+```
+
+### Filters that fold away
+
+```blade
+<x-admin-tables::filters>
+    <x-admin-tables::select name="status" :label="__('Status')" :options="$statuses" />
+    <x-admin-tables::dates />
+    <x-slot:more>
+        <x-admin-tables::range name="fee" :label="__('Fee')" />
+        <x-admin-tables::text name="member" :label="__('Member')" />
+    </x-slot:more>
+</x-admin-tables::filters>
+```
+
+The controller does not change. The button "More filters" counts the ones that are on, and each filter that is on gets a label under the bar.
 
 ### Several choices
 

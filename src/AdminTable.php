@@ -3,6 +3,7 @@
 namespace Shree\AdminTables;
 
 use Generator;
+use Illuminate\Contracts\Database\Query\Expression;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Collection;
 use LogicException;
@@ -11,10 +12,11 @@ use Throwable;
 use Yajra\DataTables\EloquentDataTable;
 
 /**
- * Yajra's Eloquent table with five additions:
+ * Yajra's Eloquent table with six additions:
  *
  * - Sorting by a relation joins its table. The joined id, name and dates would overwrite the row's own, so that join
  *   never changes what the query selects.
+ * - Rows with equal values keep one order, so none is on two pages or on no page.
  * - ?export=rows sends up to 5,000 rows for a file the browser makes, without Yajra's cap on a page.
  * - ?export=csv sends every row the filters and the search leave, a part at a time, so a long list never has to fit
  *   in memory. resources/js/admin-tables.js asks for it and adds the headings.
@@ -103,6 +105,36 @@ class AdminTable extends EloquentDataTable
         return parent::make($mDataSupport);
     }
 
+    /** Last of all by the key. Without it the database may order equal values anew for every page. */
+    public function ordering(): void
+    {
+        parent::ordering();
+
+        if ($this->hasKeyToOrderBy()) {
+            $this->query->orderBy($this->query->getModel()->getQualifiedKeyName(), $this->firstDirection());
+        }
+    }
+
+    /** A grouped or distinct query may not sort by a column it does not list. A key of several columns is an array. */
+    private function hasKeyToOrderBy(): bool
+    {
+        $query = $this->query->getQuery();
+
+        $first = $query->columns[0] ?? null;
+        $distinct = $query->distinct || ($first instanceof Expression && preg_match('/^\s*distinct\b/i', (string) $first->getValue($query->getGrammar())));
+
+        return $this->readsOwnTable() && is_string($this->query->getModel()->getKeyName()) && ! $query->groups && ! $query->unions && ! $distinct;
+    }
+
+    /** With the direction of the first order, the database can read both from one index. */
+    private function firstDirection(): string
+    {
+        $first = $this->query->getQuery()->orders[0] ?? [];
+
+        // Yajra sorts with raw SQL: "payments"."amount" desc.
+        return ($first['direction'] ?? '') === 'desc' || preg_match('/\sdesc\b/i', (string) ($first['sql'] ?? '')) ? 'desc' : 'asc';
+    }
+
     /**
      * Yajra comes here when it is about to join a relation itself. Joins an app adds are left alone.
      *
@@ -179,17 +211,13 @@ class AdminTable extends EloquentDataTable
         $query = $this->query->clone();
         $base = $query->getQuery();
 
-        // Parts need an order without ties, or rows are sent twice or left out. The key gives one, where there is a key.
-        if (! $this->readsOwnTable() || $base->groups || $base->unions || $base->distinct) {
+        // Parts need an order without ties, or rows are sent twice or left out. ordering() gives one, where there is a key.
+        if (! $this->hasKeyToOrderBy()) {
             $base->offset = $base->limit = $base->unionOffset = $base->unionLimit = null;
             yield from $this->sentRows($query->get(), 0);
 
             return;
         }
-
-        // It takes the direction of the table's own sort, so the database can read both from one index.
-        $direction = request()->input('order.0.dir') === 'desc' ? 'desc' : 'asc';
-        $query->orderBy($query->getModel()->getQualifiedKeyName(), $direction);
 
         for ($start = 0; ; $start += self::ROWS_PER_PART) {
             $results = $query->clone()->offset($start)->limit(self::ROWS_PER_PART)->get();

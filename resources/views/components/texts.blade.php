@@ -31,6 +31,10 @@
         'selected' => $word(':count selected'),
         'selectPage' => $word('Select all rows on this page'),
         'clear' => $word('Clear'),
+        'from' => $word('from :from'),
+        'upTo' => $word('up to :to'),
+        'fromTo' => $word(':from to :to'),
+        'removeFilter' => $word('Remove the filter :name'),
         // DataTables' own words, for installAdminTables($, { defaults: true }).
         'table' => [
             'search' => $word('Search').':',

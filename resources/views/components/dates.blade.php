@@ -1,9 +1,19 @@
-{{-- Period, From and To for <x-admin-tables::filters>, sent as date_from and date_to. Either date may be empty. --}}
+{{--
+    Period, From and To for <x-admin-tables::filters>, sent as date_from and date_to. Either date may be empty. For more
+    dates on one page, give the others a name: name="paid" sends paid_from and paid_to, for filterDates(..., 'paid_at', 'paid').
+    With `compact`, From and To only show after "Chosen dates".
+--}}
 @aware(['table' => '#tblList'])
+@props(['name' => 'date', 'label' => null, 'compact' => false])
 
 @php
     // A second bar on the page needs ids of its own.
     $suffix = $table === '#tblList' ? '' : '_'.ltrim($table, '#.');
+    $words = $name === 'date' ? 'Period' : Str::headline($name);
+    $label ??= is_string(__($words)) ? __($words) : $words;
+    [$periodId, $fromId, $toId] = $name === 'date'
+        ? ['filter_period'.$suffix, 'date_from'.$suffix, 'date_to'.$suffix]
+        : ["filter_{$name}_period$suffix", "filter_{$name}_from$suffix", "filter_{$name}_to$suffix"];
     $day = fn ($date) => $date->toDateString();
     $periods = [
         [__('Today'), $day(now()), $day(now())],
@@ -13,22 +23,22 @@
     ];
 @endphp
 
-<div class="input-group input-group-sm w-auto">
-    <label class="input-group-text" for="filter_period{{ $suffix }}">{{ __('Period') }}</label>
-    <select class="form-select form-select-sm" id="filter_period{{ $suffix }}" data-filter-period>
-        <option value="" data-from="" data-to="">{{ __('Any date') }}</option>
-        @foreach ($periods as $i => [$label, $from, $to])
-            <option value="{{ $i }}" data-from="{{ $from }}" data-to="{{ $to }}">{{ $label }}</option>
-        @endforeach
-        <option value="custom" hidden>{{ __('Chosen dates') }}</option>
-    </select>
+<div style="display: contents" data-filter-range="{{ $name }}" data-filter-label="{{ $label }}" @if ($compact) data-compact @endif>
+    <div class="input-group input-group-sm w-auto">
+        <label class="input-group-text" for="{{ $periodId }}">{{ $label }}</label>
+        <select class="form-select form-select-sm" id="{{ $periodId }}" data-filter-period>
+            <option value="" data-from="" data-to="">{{ __('Any date') }}</option>
+            @foreach ($periods as $i => [$period, $from, $to])
+                <option value="{{ $i }}" data-from="{{ $from }}" data-to="{{ $to }}">{{ $period }}</option>
+            @endforeach
+            <option value="custom" @if (! $compact) hidden @endif>{{ __('Chosen dates') }}</option>
+        </select>
+    </div>
+    @foreach ([['from', $fromId, __('From')], ['to', $toId, __('To')]] as [$end, $id, $word])
+        <div @class(['input-group input-group-sm w-auto', 'd-none' => $compact]) data-range-box>
+            <label class="input-group-text" for="{{ $id }}">{{ $word }}</label>
+            <input type="date" class="form-control form-control-sm" id="{{ $id }}" data-table-filter="{{ $name }}_{{ $end }}" max="9999-12-31" @if ($name !== 'date') aria-label="{{ $label }}: {{ $word }}" @endif />
+        </div>
+    @endforeach
+    <span class="text-danger small" role="alert" data-dates-note hidden>{{ __('The From date must be before the To date.') }}</span>
 </div>
-<div class="input-group input-group-sm w-auto">
-    <label class="input-group-text" for="date_from{{ $suffix }}">{{ __('From') }}</label>
-    <input type="date" class="form-control form-control-sm" id="date_from{{ $suffix }}" data-table-filter="date_from" max="9999-12-31" />
-</div>
-<div class="input-group input-group-sm w-auto">
-    <label class="input-group-text" for="date_to{{ $suffix }}">{{ __('To') }}</label>
-    <input type="date" class="form-control form-control-sm" id="date_to{{ $suffix }}" data-table-filter="date_to" max="9999-12-31" />
-</div>
-<span class="text-danger small" role="alert" data-dates-note hidden>{{ __('The From date must be before the To date.') }}</span>

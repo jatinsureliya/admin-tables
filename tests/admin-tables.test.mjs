@@ -9,10 +9,13 @@ import installAdminTables, {
     datesAreReady,
     datesToSend,
     exportColumns,
+    isOn,
+    numbersAreReady,
     openingValue,
     outcomeOf,
     plainOrder,
     putInAddress,
+    rangeText,
     safeCell,
     settingsToKeep,
     settingsToLoad,
@@ -62,6 +65,23 @@ test('sorting and paging keep the last good dates until the new ones are ready',
     assert.deepEqual(datesToSend({ date_from: '0002-12-05', date_to: '' }, good), good);
     assert.deepEqual(datesToSend(wrong, undefined), { date_from: '', date_to: '' });
     assert.deepEqual(datesToSend({ date_from: '', date_to: '' }, good), { date_from: '', date_to: '' });
+});
+
+test('numbers the wrong way round are not sent', () => {
+    for (const [from, to] of [['', ''], ['5', ''], ['', '-5'], ['9', '10'], ['-10', '-9'], ['0', '0'], ['1.5', '1.50']]) assert.equal(numbersAreReady(from, to), true, `${from} to ${to}`);
+    for (const [from, to] of [['10', '9'], ['-9', '-10'], ['0', '-0.01']]) assert.equal(numbersAreReady(from, to), false, `${from} to ${to}`);
+});
+
+test('the label of a filter says what is chosen', () => {
+    const words = { from: 'from :from', upTo: 'up to :to', fromTo: ':from to :to' };
+    assert.equal(rangeText('10', '', words), 'from 10');
+    assert.equal(rangeText('', '50', words), 'up to 50');
+    assert.equal(rangeText('10', '50', words), '10 to 50');
+    assert.equal(rangeText('$&', ':from', words), '$& to :from');
+    assert.equal(rangeText('10', '50', { fromTo: ':to <- :from' }), '50 <- 10');
+
+    // 0 is a choice, as in "Blocked: No".
+    for (const [value, on] of [['', false], [[], false], ['0', true], [['0'], true], ['all', true]]) assert.equal(isOn(value), on, JSON.stringify(value));
 });
 
 test('a row action reads the usual ways an answer says no', () => {

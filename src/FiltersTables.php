@@ -115,10 +115,12 @@ trait FiltersTables
         return $query;
     }
 
-    /** `date_from` and `date_to`, both included. Either may be empty. */
-    protected function filterDates(Builder $query, Request $request, string $column = 'created_at'): Builder
+    /**
+     * `date_from` and `date_to`, both included. Either may be empty. Another $name reads other dates: with 'paid' they are
+     * `paid_from` and `paid_to`. The column can be in a relation: 'user.created_at'.
+     */
+    protected function filterDates(Builder $query, Request $request, string $column = 'created_at', string $name = 'date'): Builder
     {
-        $column = $query->qualifyColumn($column);
         $day = function (mixed $date): ?Carbon {
             $day = is_string($date) && Carbon::hasFormat($date, 'Y-m-d') ? Carbon::createFromFormat('!Y-m-d', $date) : null;
 
@@ -126,26 +128,46 @@ trait FiltersTables
             return $day?->format('Y-m-d') === $date ? $day : null;
         };
 
-        $from = $day($request->input('date_from'));
-        $to = $day($request->input('date_to'));
+        $from = $day($request->input($name.'_from'));
+        $to = $day($request->input($name.'_to'));
+        // The year 9999 means no end: the day after its last does not fit in a date column.
+        $before = $to && $to->year < 9999 ? $to->addDay() : null;
 
         // Plain comparisons, because the database cannot use an index through DATE(column).
-        // The year 9999 means no end: the day after its last does not fit in a date column.
-        return $query
+        return $from || $before ? $this->whereFits($query, $column, fn (Builder $query, string $column) => $query
             ->when($from, fn (Builder $query) => $query->where($column, '>=', $from))
-            ->when($to && $to->year < 9999, fn (Builder $query) => $query->where($column, '<', $to->addDay()));
+            ->when($before, fn (Builder $query) => $query->where($column, '<', $before))) : $query;
     }
 
-    /** `amount_from` and `amount_to`, both included. Either may be empty. */
+    /** `amount_from` and `amount_to`, both included. Either may be empty. For several numbers on a page, use filterRange(). */
     protected function filterAmount(Builder $query, Request $request, string $column = 'amount'): Builder
     {
-        $column = $query->qualifyColumn($column);
-        $from = $request->input('amount_from');
-        $to = $request->input('amount_to');
+        return $this->filterRange($query, $request, ['amount' => $column]);
+    }
 
-        return $query
-            ->when(is_numeric($from), fn (Builder $query) => $query->where($column, '>=', $from))
-            ->when(is_numeric($to), fn (Builder $query) => $query->where($column, '<=', $to));
+    /**
+     * Numbers from and to, both included: ['fee', 'credit' => 'wallet.balance'] reads `fee_from` and `fee_to`, and
+     * `credit_from` and `credit_to` for a column in a relation. Of a relation with many rows, one row must fit both.
+     *
+     * With $emptyIs, a list that shows 0.00 where there is no value finds those rows too, when 0 is in the asked range.
+     *
+     * @param  array<int|string, string>  $columns
+     */
+    protected function filterRange(Builder $query, Request $request, array $columns, int|float|null $emptyIs = null): Builder
+    {
+        foreach ($columns as $name => $column) {
+            $name = is_int($name) ? $column : $name;
+            [$from, $to] = array_map(fn (mixed $number) => is_numeric($number) ? $number : null, [$request->input($name.'_from'), $request->input($name.'_to')]);
+
+            if ($from !== null || $to !== null) {
+                $this->whereFits($query, $column, fn (Builder $query, string $column) => $query
+                    ->when($from !== null, fn (Builder $query) => $query->where($column, '>=', $from))
+                    ->when($to !== null, fn (Builder $query) => $query->where($column, '<=', $to)),
+                    orEmpty: $emptyIs !== null && ($from === null || $emptyIs >= $from) && ($to === null || $emptyIs <= $to));
+            }
+        }
+
+        return $query;
     }
 
     /**
@@ -157,6 +179,47 @@ trait FiltersTables
         return function (Builder $query) use ($column, $decimals): string {
             return Totals::format(Totals::of($query, [$column])[$column], $decimals);
         };
+    }
+
+    /**
+     * Puts conditions on a column of the table, or of a relation. With $orEmpty also rows without a value or without a
+     * related row; not with coalesce(), because SQLite then compares numbers as text.
+     *
+     * @param  Closure(Builder, string): Builder  $fits
+     */
+    private function whereFits(Builder $query, string $column, Closure $fits, bool $orEmpty = false): Builder
+    {
+        if ($relation = $this->relationIn($query, $column)) {
+            $has = fn (Builder $query) => $query->whereHas($relation, fn (Builder $related) => $this->whereFits($related, Str::afterLast($column, '.'), $fits, $orEmpty));
+
+            return $orEmpty ? $query->where(fn (Builder $query) => $has($query)->orWhereDoesntHave($relation)) : $has($query);
+        }
+
+        $column = $query->qualifyColumn($column);
+
+        return $orEmpty
+            ? $query->where(fn (Builder $query) => $query->where(fn (Builder $query) => $fits($query, $column))->orWhereNull($column))
+            : $fits($query, $column);
+    }
+
+    /** The relation in 'wallet.balance'. When the query joins or reads a table or alias of that name, it is a column of that. */
+    private function relationIn(Builder $query, string $column): ?string
+    {
+        $relation = Str::contains($column, '.') ? Str::beforeLast($column, '.') : '';
+        if ($relation === '' || ! $query->getModel()->isRelation(Str::before($relation, '.'))) {
+            return null;
+        }
+
+        $base = $query->getQuery();
+        foreach ([$base->from, ...array_column($base->joins ?? [], 'table')] as $table) {
+            // The last word is the alias, or the table itself. joinSub() already put the table prefix before it.
+            $name = trim(Str::afterLast(' '.trim((string) $base->getGrammar()->getValue($table)), ' '), '`"[]');
+            if (in_array($name, [$relation, $base->getConnection()->getTablePrefix().$relation], true)) {
+                return null;
+            }
+        }
+
+        return $relation;
     }
 
     /** @return array<int, scalar> what a drop-down sent: one value or several, without empty ones */

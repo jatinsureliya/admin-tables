@@ -3,7 +3,7 @@
 Filters, totals, exports and row actions for server-side admin tables. It adds to
 [Yajra Laravel DataTables](https://github.com/yajra/laravel-datatables); it does not replace it.
 
-- A filter bar in Blade that reloads the table and is kept in the page address
+- A filter bar in Blade that reloads the table and is kept in the page address, with a part that folds away
 - One-line request filters and totals in the controller
 - Badges, dates, amounts, images and row buttons as ready-made columns, and drop-downs filled from the model
 - `Tag` for safe buttons, links, badges and images
@@ -148,6 +148,9 @@ Reject, every filter, totals, columns, exports, row actions, two lists on a page
 - Every `DataTables::eloquent()` table is answered by `AdminTable`. Same JSON, with one fix: a query without a `select`
   no longer loses its own `id`, name and dates when the list is sorted by a relation, such as `user.username`.
   An app that set its own class in `config/datatables.php` keeps it.
+- Such a table sorts by its key last. Without it, rows with the same value in the sorted column can come on two pages, while
+  others are on none. **A model whose table has no key column must say `protected $primaryKey = null;` and
+  `public $incrementing = false;`**, or its list fails with an unknown column `id`. Without the second line, saving a row fails.
 - Once the script is loaded, a list that fails to load shows a message with Retry instead of a browser alert, on every
   page. Warnings about a page's own columns go to the browser console.
 
@@ -337,11 +340,38 @@ full page buttons, the first column in descending order and the usual layout. **
 | `<x-admin-tables::text name="email" />` | `filterText($query, $request, ['email', 'member' => 'user.username'])` | Rows that contain the text |
 | `<x-admin-tables::yes-no name="active" />` | `filterYesNo($query, $request, ['active' => 'is_active'])` | 1 or 0 |
 | the same | `filterFilled($query, $request, ['verified' => 'email_verified_at'])` | Yes: has a value. No: is empty (NULL) |
+| `<x-admin-tables::dates name="paid" compact />` | `filterDates($query, $request, 'paid_at', 'paid')` | Dates from and to, both days included |
+| `<x-admin-tables::range name="credit" />` | `filterRange($query, $request, ['credit' => 'wallet.balance'])` | Numbers from and to, both included |
 | `<x-admin-tables::select ... multiple />` | `filterLists` or `filterExact`, as for one value | Any of the chosen values |
 
 - `multiple` is a menu with tick boxes. With more than 10 choices it has a search box, so it also suits a long list from which
   people choose one. The list reloads when the menu closes.
+- `<x-admin-tables::dates />` without a name sends `date_from` and `date_to`. Give each further one on the page a name. `compact` shows
+  From and To only after "Chosen dates".
+- A From after its To holds back only that pair, with a message.
+- **`filterRange(..., emptyIs: 0)`** is for a list that shows 0.00 where there is no value: "0 to 10" then also finds rows with an empty
+  column or without a related row. Without it they are never found.
+- In `wallet.balance`, `wallet` is a relation of the model. When the query itself joins a table or alias of that name before the
+  filter, it is a column of that. Of a relation with many rows, one row must fit both ends; it is not about their sum.
+- A filter on a relation, or on a column without an index, reads many rows. For a long list, add an index.
 - `filterText` reads the whole table, and an `_` stands for any one character. For a very long list, use the text box with `filterExact`.
+
+**More filters.** Filters in the slot `more` fold away:
+
+```blade
+<x-admin-tables::filters>
+    <x-admin-tables::select name="status" :model="App\Models\Withdrawal::class" />
+    <x-slot:more>
+        <x-admin-tables::dates name="paid" compact />
+        <x-admin-tables::range name="amount" />
+    </x-slot:more>
+</x-admin-tables::filters>
+```
+
+- The button says how many of them are on. Such a bar also shows a label for every filter that is on, as `Amount: 10 to 50`, with an x
+  that sets it to "All".
+- The name in a label is the filter's `<label>`, else its `aria-label`, else its request name.
+- It needs Bootstrap's `collapse` script, which `import 'bootstrap'` has.
 
 ### Totals
 
@@ -466,7 +496,7 @@ that the table's JSON already holds, so leave out what an admin may not see with
 ## Languages
 
 The words come from Laravel's `__()`. Add them to `lang/*.json`: Reset, All, Period, Any date, Today, Last 7 days, This month,
-Last month, Chosen dates, From, To, Yes, No, `:count chosen`, `Select this row`, and the words and sentences in `resources/views/components/dates.blade.php` and `texts.blade.php`.
+Last month, Chosen dates, From, To, More filters, From must not be more than To., Yes, No, `:count chosen`, `Select this row`, and the words and sentences in `resources/views/components/dates.blade.php` and `texts.blade.php`.
 `runBulk` answers with: `Choose at least one row.`, `Choose at most :count rows.`, `This action is not available.`,
 `Some of the rows are not there any more. Refresh the list and try again.`, `This row cannot be changed`, `And :count more.`,
 `Nothing was changed.` and `Rows changed: :count`.

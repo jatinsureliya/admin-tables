@@ -2,6 +2,35 @@
 
 Until 1.0.0, a new minor version (0.2 to 0.3) may change how something works. This file says what to do then.
 
+## 0.7.0 - not released
+
+Pages written for 0.6 work without a change, except these:
+
+- **A list on a table without a key column** now needs `protected $primaryKey = null;` and `public $incrementing = false;` in its
+  model. Laravel believes in an `id` otherwise, and the list fails. `assertAdminTablesAnswer()` finds such a list.
+- A controller that uses `FiltersTables`, or its parent, with its own `filterRange()` must rename it. An own `filterDates()` in a
+  child of such a controller needs the new last parameter `string $name = 'date'`.
+- The query a `->withQuery()` callback gets is now sorted by the key, also when nobody sorted the list. A callback that groups, or
+  takes the first row, should start with `$query->reorder()`. `totalOf()` and `totals()` need nothing.
+- `<x-admin-tables::dates name="...">` did nothing with `name`. Now it sends `..._from` and `..._to`.
+- `filterDates()` and `filterAmount()` read `wallet.balance` as a relation when the model has the relation `wallet` and the query does not
+  join it. That was an error before, unless the page joined it after the filter.
+
+Fixed:
+
+- Rows with the same value in the sorted column could come on two pages, while others were on none. The list now sorts by its
+  key last, so such rows can come in another order than before, but always the same one.
+- The CSV file of a list with its own `latest()` sorted equal dates the other way round than the page.
+
+New:
+
+- `<x-admin-tables::dates name="paid" compact />` and `filterDates(..., 'paid_at', 'paid')`: several date ranges on one list.
+- `<x-admin-tables::range name="credit" />` and `filterRange()`: numbers from and to, also of a relation, and `emptyIs: 0` for a
+  list that shows 0.00 where there is no value.
+- The slot `more` of the filter bar folds filters away, and shows a label for each filter that is on.
+- A date range the wrong way round holds back only itself, not the other dates of the bar.
+- New words for `lang/*.json`: More filters, From must not be more than To., from :from, up to :to, :from to :to, Remove the filter :name.
+
 ## 0.6.0 - 2026-12-26
 
 Pages written for 0.5 work without a change. Two things differ:
