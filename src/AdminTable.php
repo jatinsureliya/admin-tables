@@ -5,19 +5,21 @@ namespace Shree\AdminTables;
 use Generator;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Collection;
+use LogicException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Throwable;
 use Yajra\DataTables\EloquentDataTable;
 
 /**
- * Yajra's Eloquent table with four additions:
+ * Yajra's Eloquent table with five additions:
  *
  * - Sorting by a relation joins its table. The joined id, name and dates would overwrite the row's own, so that join
  *   never changes what the query selects.
  * - ?export=rows sends up to 5,000 rows for a file the browser makes, without Yajra's cap on a page.
  * - ?export=csv sends every row the filters and the search leave, a part at a time, so a long list never has to fit
  *   in memory. resources/js/admin-tables.js asks for it and adds the headings.
- * - badge(), date(), money(), image() and actions(), in ReadyColumns.
+ * - totals() sends the sums of every row the filters and the search leave, on all pages.
+ * - badge(), date(), money(), image(), actions() and selectable(), in ReadyColumns.
  *
  * Both exports are refused until the table or config/admin-tables.php allows them.
  */
@@ -35,12 +37,51 @@ class AdminTable extends EloquentDataTable
 
     private ?bool $allowsExport = null;
 
+    /** @var array<string, int> the columns to add up, with their decimals */
+    private array $totals = [];
+
     /** Whether the browser may ask this table for every filtered row. Without it, config/admin-tables.php decides. */
     public function allowExport(bool $allow = true): static
     {
         $this->allowsExport = $allow;
 
         return $this;
+    }
+
+    /**
+     * Adds up columns of the table's own model, over every filtered row on all pages. The page shows them with
+     * { data: 'amount', footer: adminTables.total('amount') } or <x-admin-tables::total name="amount" />.
+     *
+     * @param  string|array<int, string>  $columns
+     */
+    public function totals(string|array $columns, ?int $decimals = null): static
+    {
+        foreach ((array) $columns as $column) {
+            if (str_contains($column, '.')) {
+                throw new LogicException("totals() cannot add up '$column': it is about another model. Use withQuery() for it.");
+            }
+            $this->totals[$column] = $decimals ?? (int) config('admin-tables.decimals', 2);
+        }
+
+        return $this;
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    protected function attachAppends(array $data): array
+    {
+        $data = parent::attachAppends($data);
+
+        // A file gets no totals, so it does not wait for them.
+        if ($this->totals !== [] && request()->input('export') !== 'rows') {
+            $sums = Totals::of($this->getFilteredQuery(), array_keys($this->totals));
+            $data['totals'] = array_map(Totals::format(...), $sums, $this->totals);
+            $data['totals'] = array_combine(array_keys($this->totals), $data['totals']);
+        }
+
+        return $data;
     }
 
     public function make(bool $mDataSupport = true): JsonResponse

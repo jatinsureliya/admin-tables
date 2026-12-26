@@ -2,6 +2,25 @@
 
 Until 1.0.0, a new minor version (0.2 to 0.3) may change how something works. This file says what to do then.
 
+## 0.6.0 - not released yet
+
+Pages written for 0.5 work without a change. Two things differ:
+
+- `filterExact()` and `filterLists()` now read several values, as in `status[]=0&status[]=1`. They skipped such a filter before.
+- `totalOf()` on a `distinct()` query now adds up the rows that are listed. It counted equal amounts once.
+
+One thing to check: if your app added its own `totals` or `selectable` to the table, or a controller that uses `FiltersTables` has
+its own `filterText`, `filterYesNo` or `filterFilled`, rename it. New:
+
+- Actions for many rows: `->selectable()`, `adminTables.bulkActions()` and the trait `RunsBulkActions`. The rows are locked, and
+  all of them change or none. Read what stays with your app in the README before you use it for money.
+- `->totals()`, `adminTables.total()` and `<x-admin-tables::total>`: totals of all filtered rows, without script in the page.
+- `<x-admin-tables::text>`, `<x-admin-tables::yes-no>` and `multiple` on `<x-admin-tables::select>`, with `filterText()`,
+  `filterYesNo()` and `filterFilled()` in the controller.
+- `adminTables.buttons()`: Export, Columns and Refresh.
+- `installAdminTables($, { defaults: { stateSave: true } })` remembers columns, rows per page and sorting in the browser.
+- New words for `lang/*.json`: see Languages in the README.
+
 ## 0.5.0 - 2026-12-26
 
 Pages written for 0.4 work without a change. One thing to check: if your app added its own `badge`, `date`, `money`, `image`

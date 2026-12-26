@@ -148,7 +148,9 @@ class AdminTableTest extends TestCase
 
         $this->assertSame(['open'], $notes(['status' => '0']));
         $this->assertCount(2, $notes(['status' => '']));
-        $this->assertCount(2, $notes(['status' => ['1']]));
+        $this->assertSame(['paid'], $notes(['status' => ['1']]));
+        $this->assertCount(2, $notes(['status' => ['0', '1']]));
+        $this->assertCount(2, $notes(['status' => ['', ['1']]]));
         $this->assertSame(['paid'], $notes(['amount_from' => '50']));
         $this->assertSame(['open'], $notes(['amount_to' => '5']));
         $this->assertCount(0, $notes(['member' => '1']));

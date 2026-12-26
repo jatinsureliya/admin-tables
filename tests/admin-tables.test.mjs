@@ -1,7 +1,29 @@
 // Run: node --test tests/admin-tables.test.mjs   (Node 22.7 or newer)
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import installAdminTables, { changeSettings, datesAreReady, datesToSend, exportColumns, outcomeOf, safeCell, settingsWith, succeeded } from '../resources/js/admin-tables.js';
+import installAdminTables, {
+    changeSettings,
+    choicesText,
+    choosableColumns,
+    columnKeys,
+    datesAreReady,
+    datesToSend,
+    exportColumns,
+    openingValue,
+    outcomeOf,
+    plainOrder,
+    putInAddress,
+    safeCell,
+    settingsToKeep,
+    settingsToLoad,
+    settingsWith,
+    stillTicked,
+    succeeded,
+    totalIn,
+    valueInAddress,
+    valueOf,
+    withoutTotals,
+} from '../resources/js/admin-tables.js';
 
 test('a cell in a file cannot run as a formula, and numbers stay numbers', () => {
     for (const formula of ['=HYPERLINK("http://evil.test")', '@SUM(A1)', '+cmd|x', '-2+3', '＝1+1', '＋1+cmd', '－1+cmd', '＠SUM(A1)']) {
@@ -54,10 +76,11 @@ test('an answer without JSON is not called a failure when the server accepted it
     for (const status of [302, 403, 419, 422, 500]) assert.equal(outcomeOf({ status, responseText: '' }), 'failed', String(status));
 });
 
-/** What exportColumns() reads of a table: each column's data, the classes of its <th>, and whether it is shown. */
+/** What exportColumns() reads of a table: each column's data, the classes of its <th> ("select" marks the tick boxes), and
+ * whether it is shown. */
 const table = (...columns) => ({
     columns: () => ({ indexes: () => ({ toArray: () => columns.map((column, i) => i) }) }),
-    column: (i) => ({ dataSrc: () => columns[i][0], visible: () => columns[i][2] !== false, header: () => ({ classList: { contains: (name) => (columns[i][1] || '').split(' ').includes(name) } }) }),
+    column: (i) => ({ dataSrc: () => columns[i][0], visible: () => columns[i][2] !== false, header: () => ({ classList: { contains: (name) => (columns[i][1] || '').split(' ').includes(name) }, hasAttribute: () => columns[i][1] === 'select' }) }),
 });
 
 test('files leave out the buttons, and hold an action column that is marked as data', () => {
@@ -135,4 +158,140 @@ test('settings go over others without touching what they came from', () => {
     to.list.push(9);
     to.deep.list.push(9);
     assert.deepEqual(from, { list: [1], deep: { list: [2] } });
+});
+
+test('tick boxes are in no file and no menu, but a data column named select is', () => {
+    assert.deepEqual(exportColumns(table(['id'], ['select', 'select'], ['select'])), [0, 2]);
+    assert.deepEqual(choosableColumns(table(['id', 'always'], ['select', 'select'], ['select'], ['cost', '', false], ['action'])), [2, 3]);
+});
+
+/** A <select>: its options as [value, chosen, chosen when the page opened]. */
+const select = (multiple, ...options) => ({
+    tagName: 'SELECT',
+    multiple,
+    options: options.map(([value, selected = false, defaultSelected = false]) => ({ value, selected, defaultSelected })),
+    value: options.find(([, selected]) => selected)?.[0] ?? '',
+});
+
+test('a menu with tick boxes holds a list, other filters a text', () => {
+    assert.deepEqual(valueOf(select(true, ['0', true], ['1'], ['2', true])), ['0', '2']);
+    assert.deepEqual(openingValue(select(true, ['0', true], ['1', false, true])), ['1']);
+    assert.deepEqual(valueOf(select(true, ['0'])), []);
+    assert.equal(valueOf(select(false, ['0', true])), '0');
+    assert.equal(openingValue({ tagName: 'INPUT', defaultValue: 'x' }), 'x');
+});
+
+test('the address keeps several values, and "nothing chosen" where the page opens on a choice', () => {
+    const written = (value, opening, from = 'page=2&status=9&status=8') => {
+        const address = new URLSearchParams(from);
+        putInAddress(address, 'status', value, opening);
+        return address.toString();
+    };
+    assert.equal(written(['0', '1'], []), 'page=2&status=0&status=1');
+    assert.equal(written([], []), 'page=2');
+    assert.equal(written([], ['0']), 'page=2&status=');
+    assert.equal(written(['0'], ['0']), 'page=2');
+    assert.equal(written('', 'pending'), 'page=2&status=');
+    assert.equal(written('a&b', ''), 'page=2&status=a%26b');
+
+    const menu = select(true, ['0'], ['1'], ['2']);
+    const read = (address, input = menu) => valueInAddress(new URLSearchParams(address), 'status', input);
+    assert.equal(read('other=1'), null);
+    assert.deepEqual(read('status=0&status=2'), ['0', '2']);
+    assert.deepEqual(read('status='), []);
+    assert.deepEqual(read('status=0&status=gone'), ['0']);
+    assert.equal(read('status=gone'), null);
+    assert.equal(read('status=gone', select(false, [''], ['0'])), null);
+    assert.equal(read('status=', select(false, [''], ['0'])), '');
+    assert.equal(read('status=any text', { tagName: 'INPUT' }), 'any text');
+});
+
+test('the button of a menu says what is chosen', () => {
+    const words = { all: 'All', chosen: ':count chosen' };
+    assert.equal(choicesText([], words), 'All');
+    assert.equal(choicesText(['Open', 'Paid'], words), 'Open, Paid');
+    assert.equal(choicesText(['Open', 'Paid', 'Late'], words), '3 chosen');
+});
+
+test('a total comes from totals(), or from a value the controller sent', () => {
+    const answer = { data: [], totals: { amount: '1.00' }, amount: 'no', pending: 0 };
+    assert.equal(totalIn(answer, 'amount'), '1.00');
+    assert.equal(totalIn(answer, 'pending'), 0);
+    assert.equal(totalIn({ data: [] }, 'amount'), '-');
+});
+
+test('files leave out our totals, and keep the footer of the page', () => {
+    const cell = (title, ours) => ({ title, cell: { querySelector: () => (ours ? {} : null) } });
+    const only = { footer: ['', '9'], footerStructure: [[cell('', false), cell('9', true)]] };
+    withoutTotals(only);
+    assert.deepEqual([only.footer, only.footerStructure], [null, []]);
+
+    const mixed = { footer: ['Sum', '9'], footerStructure: [[cell('Sum', false), cell('9', true), null]] };
+    withoutTotals(mixed);
+    assert.deepEqual(mixed.footerStructure[0].map((item) => item?.title), ['Sum', '', undefined]);
+
+    const own = { footer: [''], footerStructure: [[cell('', false)]] };
+    withoutTotals(own);
+    assert.deepEqual(own.footer, ['']);
+    withoutTotals({ footer: null });
+});
+
+test('ticks stay on rows that are still on screen', () => {
+    assert.deepEqual([...stillTicked(new Set(['1', '2']), ['2', '3'])], ['2']);
+    assert.deepEqual([...stillTicked(new Set(['1']), [])], []);
+});
+
+const setup = { visible: [true, true, false], order: [[0, 'desc']], length: 25 };
+
+test('a browser remembers only what the admin changed', () => {
+    const keys = ['id', 'name', 'cost'];
+    assert.deepEqual(settingsToKeep(keys, setup, setup), { columns: {} });
+    assert.deepEqual(settingsToKeep(keys, setup, { visible: [true, false, true], order: [[1, 'asc']], length: 50 }), { columns: { name: false, cost: true }, order: [['name', 'asc']], length: 50 });
+    assert.deepEqual(settingsToKeep(keys, setup, { ...setup, order: [] }).order, []);
+});
+
+test('what is remembered finds its columns again after an update', () => {
+    const kept = { columns: { name: false, gone: false }, order: [['name', 'asc']], length: 50 };
+    const page = { sizes: [25, 50], sortable: [true, true, true, true] };
+    const wider = { ...setup, visible: [true, true, true, false] };
+    const load = (keys, more = {}) => settingsToLoad(keys, wider, { ...kept, ...more }, page);
+
+    // A new column came before `name`.
+    assert.deepEqual(load(['id', 'new', 'name', 'cost']), { columns: [{ visible: true }, { visible: true }, { visible: false }, { visible: false }], order: [[2, 'asc']], length: 50 });
+    // The page's own sorting and size stay when the remembered ones are gone.
+    assert.deepEqual(Object.keys(load(['id', 'a', 'b', 'c'], { length: 10 })), ['columns']);
+    assert.deepEqual(Object.keys(settingsToLoad(['id', 'name', 'cost'], setup, kept, { sizes: [], sortable: [true, false, true] })), ['columns']);
+    assert.deepEqual(load(['id'], { order: [] }).order, []);
+    assert.deepEqual(settingsToLoad(['id', 'name', 'cost'], setup, {}, page), { columns: [{ visible: true }, { visible: true }, { visible: false }] });
+});
+
+test('damaged settings in the browser do not keep a list from opening', () => {
+    const setup = { visible: [true, false], order: [[0, 'desc']], length: 25 };
+    const load = (kept) => settingsToLoad(['id', 'name'], setup, kept, { sizes: [25, 50], sortable: [true, true] });
+    const untouched = { columns: [{ visible: true }, { visible: false }] };
+    for (const kept of ['x', 7, { order: { id: 'asc' } }, { order: 'id' }, { order: [null] }, { order: [['id', 'sideways']] }, { columns: { id: 'no', name: 1 } }, { columns: null, length: '50' }]) {
+        assert.deepEqual(load(kept), untouched, JSON.stringify(kept));
+    }
+    assert.deepEqual(load({ order: [null, ['name', 'asc']] }).order, [[1, 'asc']]);
+});
+
+test('every way a page may write its sorting is understood', () => {
+    assert.deepEqual(plainOrder([1, 'asc']), [[1, 'asc']]);
+    assert.deepEqual(plainOrder([[1, 'asc', 0]]), [[1, 'asc']]);
+    assert.deepEqual(plainOrder({ idx: 1, dir: 'asc' }), [[1, 'asc']]);
+    assert.deepEqual(plainOrder([{ name: 'paid', dir: 'asc' }]), [['paid', 'asc']]);
+    assert.deepEqual(plainOrder([]), []);
+});
+
+test('columns that share their data, or have none, are told apart by their place', () => {
+    assert.deepEqual(columnKeys(['id', 'x', null, 'x']), ['id', '1:x', '2:null', '3:x']);
+});
+
+test('only an app that asks for it gets our way of remembering', () => {
+    assert.equal(settingsWith(true).stateSaveParams, undefined);
+    const own = settingsWith({ stateSave: true });
+    assert.equal(own.stateSave, true);
+    assert.equal(own.stateDuration, 0);
+    assert.equal(typeof own.stateSaveParams, 'function');
+    assert.equal(settingsWith({ stateSave: true, stateDuration: 60 }).stateDuration, 60);
 });

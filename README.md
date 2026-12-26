@@ -9,6 +9,8 @@ Filters, totals, exports and row actions for server-side admin tables. It adds t
 - `Tag` for safe buttons, links, badges and images
 - Excel, CSV, PDF, Print and Copy of **every** filtered row, not just the page on screen
 - Confirm, send, and reload for row buttons such as Approve and Reject
+- Tick boxes and actions for many rows at once, with the rows locked: all of them change, or none
+- Columns to show and hide, a Refresh button, and settings that the browser remembers
 - A message with Retry, instead of a browser alert, when a list cannot load
 - A test helper that loads, searches and sorts every admin table
 
@@ -330,12 +332,107 @@ full page buttons, the first column in descending order and the usual layout. **
   end in the table's name (`filter_status_tblOrders`), and the address uses `tblOrders.status` when there are two bars.
 - Buttons of the page, such as Add, go in the bar's slot: `<x-slot:actions>...</x-slot:actions>`.
 
+| In the page | In the controller | Finds |
+|---|---|---|
+| `<x-admin-tables::text name="email" />` | `filterText($query, $request, ['email', 'member' => 'user.username'])` | Rows that contain the text |
+| `<x-admin-tables::yes-no name="active" />` | `filterYesNo($query, $request, ['active' => 'is_active'])` | 1 or 0 |
+| the same | `filterFilled($query, $request, ['verified' => 'email_verified_at'])` | Yes: has a value. No: is empty (NULL) |
+| `<x-admin-tables::select ... multiple />` | `filterLists` or `filterExact`, as for one value | Any of the chosen values |
+
+- `multiple` is a menu with tick boxes. With more than 10 choices it has a search box, so it also suits a long list from which
+  people choose one. The list reloads when the menu closes.
+- `filterText` reads the whole table, and an `_` stands for any one character. For a very long list, use the text box with `filterExact`.
+
+### Totals
+
+```php
+->totals(['amount', 'fee'])     // over all filtered rows, in one query. For four decimals: ->totals('rate', 4)
+```
+
+```js
+{ data: 'amount', footer: adminTables.total('amount') },   // under the column
+```
+
+```blade
+<x-admin-tables::total name="amount" :label="__('Total amount')" />   {{-- above the table --}}
+```
+
+- The one above the table also shows a value sent with `->withQuery('pending', ...)`.
+- A total under a column goes away with its column, also on a phone. Use the one above the table where it must always show.
+- Exported files get no total. There is no currency sign, so do not total a column that mixes currencies.
+
+### Columns, Refresh and remembered settings
+
+```js
+buttons: adminTables.buttons('Withdrawals'),                                         // Export, Columns, Refresh
+buttons: adminTables.buttons('Withdrawals', { export: ['csv'], columns: false }),    // CSV and Refresh
+```
+
+- `class="always"` on a `<th>` keeps a column out of the Columns menu. A hidden column is left out of exports.
+- `installAdminTables($, { defaults: { stateSave: true } })` lets the browser remember the columns, the rows per page and the
+  sorting of each list. The search and the page number are not remembered: rows would seem to be missing, and a search can
+  hold a person's name. Without it in `defaults`, a page that
+  sets `stateSave` itself gets DataTables' own way, which does remember them.
+
 ### Row actions
 
 `rowAction` sends a POST with the CSRF token, shows `message` from the JSON answer, and reloads the table on the same page.
 An answer with `success: false` or a filled `error` is shown as an error. For a refusal with a reason, answer 422.
 The box stays open until the server answers, so an action cannot be sent twice. Answer with JSON: an empty answer counts as
 success, and after an HTML page, a redirect or a lost connection the admin is asked to check the list.
+
+### Actions for many rows
+
+```php
+use Shree\AdminTables\RunsBulkActions;
+
+// data()
+->selectable(fn (Withdrawal $row) => $row->status === 'pending')   // no function: every row gets a tick box
+
+// bulk(), the POST route
+$actions = ['reject' => fn (Withdrawal $row) => $row->status === 'pending' ? $row->reject($request->reason) : $this->refuse(__('Already decided'))];
+
+return $this->runBulk($request, Withdrawal::query(), $actions, name: fn (Withdrawal $row) => $row->reference);
+```
+
+```blade
+<thead><tr><th>#</th><th data-table-select></th><th>User</th>...</tr></thead>
+```
+
+```js
+{ data: 'select', orderable: false, searchable: false },   // the second column
+
+adminTables.bulkActions(table, {
+    url: @js(route('admin.withdrawals.bulk')),
+    actions: [{ name: 'reject', label: @js(__('Reject')), className: 'btn-danger', confirm: @js(__('Reject :count withdrawals?')),
+        ask: { name: 'reason', label: @js(__('Reason')), required: true } }],
+});
+```
+
+The whole example is in [docs/examples.md](docs/examples.md#actions-for-many-rows). What `runBulk` does:
+
+- It locks the ticked rows and runs your function for each, in one transaction. Two admins cannot both approve the same row here.
+  Each next row is read again first, so it sees what the rows before it changed.
+- **One refused row, and nothing is changed.** The admin reads which rows were refused, and why. A function refuses with
+  `$this->refuse('reason')` or by returning `false`. It must not return a response.
+- The query you give is the limit: a row outside it cannot be changed. It must be a plain query of one model, without joins. For a
+  relation, give `$member->payments()->getQuery()`.
+- Only rows on the page on screen can be ticked, and at most 500 are taken at once.
+
+What stays with your app:
+
+- **Permission for each action.** All actions share one route, so leave an action out of the list for an admin who may not use it.
+- **The check that this row may change**, inside the function. The tick box is only on the screen.
+- **Other routes that change the same rows.** A row's own button that reads, checks and saves without a lock can still get in between.
+  Let it post its one id to this route too.
+- **Database errors.** Do not catch them inside the function: after a deadlock MySQL has already undone the transaction.
+- **What a rollback cannot take back.** The other rows still run after a refusal, to name every refused row. Send mail and jobs, and
+  call other services, in `DB::afterCommit()` or with `->afterCommit()`. Files, the cache and other databases are not undone.
+- **Other rows.** Only the ticked rows are locked. If two of them change the balance of one member, lock that member too
+  (`lockForUpdate()`) or use `increment()`.
+
+Put the tick boxes in the **second** column: on a phone the first holds the "+" that opens a row. A later column's number in `order`
+then goes up by one.
 
 ## Exports
 
@@ -369,11 +466,14 @@ that the table's JSON already holds, so leave out what an admin may not see with
 ## Languages
 
 The words come from Laravel's `__()`. Add them to `lang/*.json`: Reset, All, Period, Any date, Today, Last 7 days, This month,
-Last month, Chosen dates, From, To, and the words and sentences in `resources/views/components/dates.blade.php` and `texts.blade.php`.
+Last month, Chosen dates, From, To, Yes, No, `:count chosen`, `Select this row`, and the words and sentences in `resources/views/components/dates.blade.php` and `texts.blade.php`.
+`runBulk` answers with: `Choose at least one row.`, `Choose at most :count rows.`, `This action is not available.`,
+`Some of the rows are not there any more. Refresh the list and try again.`, `This row cannot be changed`, `And :count more.`,
+`Nothing was changed.` and `Rows changed: :count`.
 
 ## Limits
 
-- `totalOf()` refuses a grouped query. Total it over a subquery.
+- `totalOf()` and `totals()` refuse a grouped query. Total it over a subquery.
 - A long CSV of a query with groups, a union, `distinct` or another `from` is read in one go, so it must fit in memory.
 - A long CSV has no time limit and no row limit. Allow exports only for people you trust.
 - The CSV leaves the controller as an exception (`abort()`), so do not wrap `->toJson()` in a `try` that catches everything.

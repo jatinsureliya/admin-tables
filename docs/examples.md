@@ -11,6 +11,7 @@ Copy what you need. Every example uses the same list of withdrawals, so you can 
 | Format, colour, search or number the columns | [Columns](#columns) |
 | Download Excel, CSV or PDF, print or copy | [Exports](#exports) |
 | Approve, reject or delete from a row | [Row actions](#row-actions) |
+| Tick several rows and approve them together | [Actions for many rows](#actions-for-many-rows) |
 | Put two lists on a page, or a list on a user's page | [Other kinds of lists](#other-kinds-of-lists) |
 | Show the words in another language | [Languages](#languages) |
 | Check that every list works | [Tests](#tests) |
@@ -247,6 +248,30 @@ $this->filterDates($query, $request, 'paid_at'); // or another column
 
 "Today" is the day in the app's `timezone`, in `config/app.php`.
 
+### Several choices
+
+The admin ticks one or more. With more than 10 choices the menu has a search box:
+
+```blade
+<x-admin-tables::select name="status" :label="__('Status')" :options="$statuses" multiple :selected="['pending']" />
+```
+
+```php
+$this->filterExact($query, $request, ['status']); // the same as for one choice
+```
+
+### Part of a text, and yes or no
+
+```blade
+<x-admin-tables::text name="member" :label="__('Member')" />
+<x-admin-tables::yes-no name="paid" :label="__('Paid')" />
+```
+
+```php
+$this->filterText($query, $request, ['member' => 'user.name']); // a column of a relation
+$this->filterFilled($query, $request, ['paid' => 'paid_at']);   // yes: has a date. For a column with 1 and 0: filterYesNo
+```
+
 ### A filter of your own
 
 The filter bar sends any name you choose. Read it in the controller yourself, here for a column of the user:
@@ -286,6 +311,20 @@ do not work for it.
 ## Totals
 
 A total counts every row that the filters and the search leave, on all pages.
+
+```php
+return DataTables::eloquent($query)->totals(['amount', 'fee'])->toJson();
+```
+
+```blade
+<x-admin-tables::total name="amount" :label="__('Total')" />   {{-- above the table --}}
+```
+
+```js
+{ data: 'fee', footer: adminTables.total('fee') },             // under the column
+```
+
+### A total in a place of your own
 
 ```php
 return DataTables::eloquent($query)
@@ -439,6 +478,12 @@ controller:
 ->editColumn('created_at', fn (Withdrawal $withdrawal) => $withdrawal->created_at->format('d M Y H:i'))
 ```
 
+### Export, Columns and Refresh
+
+```js
+buttons: adminTables.buttons('Withdrawals'),
+```
+
 ## Row actions
 
 `rowAction` asks, sends, shows the answer, and reloads the list on the same page.
@@ -503,6 +548,83 @@ $request->validate(['reason' => ['required', 'max:200']]);                      
 ```
 
 Any other failure, such as 403 or 500, shows "Something went wrong. Please try again." without technical details.
+
+## Actions for many rows
+
+Tick boxes in the list, and a bar with Approve and Reject while something is ticked. This is the whole change to
+[the complete page](#a-complete-page).
+
+**Route**, beside the others:
+
+```php
+Route::post('bulk', [WithdrawalController::class, 'bulk'])->name('bulk');
+```
+
+**Controller.** Add `use Shree\AdminTables\RunsBulkActions;` above the class and `use RunsBulkActions;` in it:
+
+```php
+// data(): a tick box for the rows that may still change
+->selectable(fn (Withdrawal $withdrawal) => $withdrawal->status === 'pending')
+```
+
+```php
+public function bulk(Request $request): JsonResponse
+{
+    $request->validate(['reason' => ['required_if:action,reject', 'nullable', 'string', 'max:200']]);
+
+    $decide = fn (array $values) => function (Withdrawal $withdrawal) use ($values) {
+        if ($withdrawal->status !== 'pending') {
+            $this->refuse('Already decided');
+        }
+
+        return $withdrawal->forceFill($values)->save(); // false, when nothing was saved, refuses the row
+    };
+
+    $actions = ['reject' => $decide(['status' => 'rejected', 'reason' => $request->input('reason')])];
+
+    // Both actions use this one route, so ask here who may approve.
+    if ($request->user()->can('approve-withdrawals')) {
+        $actions['approve'] = $decide(['status' => 'approved']);
+    }
+
+    return $this->runBulk($request, Withdrawal::query(), $actions, name: fn (Withdrawal $withdrawal) => 'Withdrawal '.$withdrawal->id);
+}
+```
+
+**Page.** The tick boxes are the second column, in the heading and in the list:
+
+```blade
+<thead><tr><th>ID</th><th data-table-select></th><th>User</th><th>Amount</th><th>Status</th><th>Created</th><th>Action</th></tr></thead>
+```
+
+```js
+columns: [
+    { data: 'id' },
+    { data: 'select', orderable: false, searchable: false },
+    { data: 'user.name' },
+```
+
+```js
+adminTables.bulkActions(table, {
+    url: @js(route('admin.withdrawals.bulk')),
+    actions: [
+        { name: 'approve', label: 'Approve', className: 'btn-success', confirm: 'Approve :count withdrawals?' },
+        { name: 'reject', label: 'Reject', className: 'btn-danger', confirm: 'Reject :count withdrawals?',
+          ask: { name: 'reason', label: 'Reason', required: true } },
+    ],
+});
+```
+
+If one of the rows was already decided, nothing changes and the admin reads: "Nothing was changed. Withdrawal 12: Already
+decided." The ticks stay, to take that one out and try again.
+
+A row's own button can use the same code, so that one row is locked too:
+
+```js
+adminTables.rowAction(table, { url: @js(route('admin.withdrawals.bulk')), data: { ids: [this.dataset.id], action: 'approve' }, confirm: 'Approve this withdrawal?' });
+```
+
+Read [what stays with your app](../README.md#actions-for-many-rows) before you use this for money.
 
 ## Other kinds of lists
 

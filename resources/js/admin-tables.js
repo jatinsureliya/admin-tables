@@ -1,5 +1,5 @@
 /**
- * Filters, exports, load errors and row actions for server-side admin tables (DataTables 3, Buttons 4, Bootstrap 5).
+ * Filters, totals, exports, load errors, row and bulk actions for server-side admin tables (DataTables 3, Buttons 4, Bootstrap 5).
  *
  * In the admin bundle, once jQuery has jquery-confirm and DataTables, and before the pages' own scripts run:
  *
@@ -8,8 +8,9 @@
  *
  * Then in a page:
  *
- *   $('#tblList').DataTable({ ajax: url, columns, buttons: adminTables.exportMenu('Members') });
+ *   $('#tblList').DataTable({ ajax: url, columns, buttons: adminTables.buttons('Members') });
  *   adminTables.rowAction(table, { url, confirm: 'Approve this?' });
+ *   adminTables.bulkActions(table, { url, actions: [{ name: 'approve', label: 'Approve', confirm: 'Approve :count rows?' }] });
  *
  * It uses DataTables' public API only: its internals change between versions.
  */
@@ -39,6 +40,12 @@ const text = (key) =>
         actionFailed: 'Something went wrong. Please try again.',
         unsure: 'Please check',
         actionUnsure: 'The server did not say if it worked. Check the list before you try again.',
+        columns: 'Columns',
+        standardColumns: 'Show the standard columns',
+        refresh: 'Refresh',
+        selected: ':count selected',
+        selectPage: 'Select all rows on this page',
+        clear: 'Clear',
     }[key];
 
 /** jquery-confirm reads titles and content as HTML, and messages can hold names people typed. */
@@ -53,11 +60,47 @@ const barsOf = (table) => $('.admin-table-filters').filter((i, bar) => $(table).
 const inputsOf = (bar) => $(bar).find('[data-table-filter]');
 const nameOf = (input) => input.getAttribute('data-table-filter');
 
-/** What a box held when the page opened, before the address or the browser filled it. */
-const openingValue = (input) => {
+const valuesIn = (options) => options.map((option) => option.value);
+
+/** What a filter is set to: a text, or a list for a menu with tick boxes. */
+export const valueOf = (input) => (input.multiple ? valuesIn([...input.options].filter((option) => option.selected)) : input.value);
+
+/** What a filter held when the page opened, before the address or the browser filled it. */
+export const openingValue = (input) => {
+    if (input.multiple) return valuesIn([...input.options].filter((option) => option.defaultSelected));
     if (input.tagName !== 'SELECT') return input.defaultValue;
     const chosen = [...input.options].find((option) => option.defaultSelected) || input.options[0];
     return chosen ? chosen.value : '';
+};
+
+const setValue = (input, value) => {
+    if (!input.multiple) {
+        input.value = value;
+        return;
+    }
+    for (const option of input.options) option.selected = value.includes(option.value);
+    showChoices(input);
+};
+
+const sameValue = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+/** What the page address holds for a filter, or null when it says nothing the filter knows. "?status=" is: nothing chosen. */
+export const valueInAddress = (address, name, input) => {
+    if (!address.has(name)) return null;
+    const known = (value) => input.tagName !== 'SELECT' || [...input.options].some((option) => option.value === value);
+    if (!input.multiple) return known(address.get(name)) ? address.get(name) : null;
+    const asked = address.getAll(name).filter((value) => value !== '');
+    const chosen = asked.filter(known);
+    return asked.length > 0 && chosen.length === 0 ? null : chosen;
+};
+
+/** Only what differs from how the page opens. An empty value is written too: "All" on a page that opens on "Pending" is a
+ * choice. */
+export const putInAddress = (address, name, value, opening) => {
+    address.delete(name);
+    if (sameValue(value, opening)) return;
+    const values = [value].flat();
+    for (const one of values.length ? values : ['']) address.append(name, one);
 };
 
 const datesWrongWay = ({ date_from: from, date_to: to }) => Boolean(from && to && from > to);
@@ -80,7 +123,7 @@ const sentDates = new WeakMap();
 const valuesOf = (bar) => {
     const dates = datesToSend(datesOf(bar), sentDates.get(bar));
     sentDates.set(bar, dates);
-    return { ...Object.fromEntries(inputsOf(bar).toArray().map((input) => [nameOf(input), input.value])), ...dates };
+    return { ...Object.fromEntries(inputsOf(bar).toArray().map((input) => [nameOf(input), valueOf(input)])), ...dates };
 };
 
 /** Says so when From is after To. */
@@ -117,9 +160,7 @@ const readAddress = () => {
     $('.admin-table-filters').each((i, bar) => {
         inputsOf(bar).each(function () {
             // The browser refills boxes on reload and Back; the address decides instead.
-            const asked = remembers(bar) ? address.get(addressName(bar, this)) : null;
-            const known = asked !== null && (this.tagName !== 'SELECT' || [...this.options].some((option) => option.value === asked));
-            this.value = known ? asked : openingValue(this);
+            setValue(this, (remembers(bar) ? valueInAddress(address, addressName(bar, this), this) : null) ?? openingValue(this));
         });
         showPeriod(bar);
         showDatesNote(bar);
@@ -129,12 +170,65 @@ const readAddress = () => {
 const writeAddress = (bar, values) => {
     const address = new URL(window.location.href);
     inputsOf(bar).each(function () {
-        const value = values[nameOf(this)];
-        if (value === openingValue(this)) address.searchParams.delete(addressName(bar, this));
-        // An empty value is written too: "All" on a page that opens on "Pending" is a choice.
-        else address.searchParams.set(addressName(bar, this), value);
+        putInAddress(address.searchParams, addressName(bar, this), values[nameOf(this)], openingValue(this));
     });
     if (address.href !== window.location.href) window.history.replaceState(window.history.state, '', address);
+};
+
+/* A menu with tick boxes: the hidden <select multiple> is the filter, the menu only shows and changes it. */
+
+const choicesOf = (input) => $(input).closest('[data-table-choices]');
+
+/** What the button of a menu says: the names of up to two choices, or how many there are. */
+export const choicesText = (names, { all, chosen }) => (names.length === 0 ? all : names.length > 2 ? chosen.replace(':count', names.length) : names.join(', '));
+
+const showChoices = (input) => {
+    const menu = choicesOf(input);
+    const chosen = [...input.options].filter((option) => option.selected);
+    menu.find('[data-choice]').each(function () {
+        this.checked = chosen.some((option) => option.value === this.value);
+    });
+    menu.find('[data-choices-button]').text(choicesText(chosen.map((option) => option.text), input.dataset));
+};
+
+/** What each menu held when it opened. */
+const opened = new WeakMap();
+
+const listenToChoices = () => {
+    const inputIn = (element) => element.closest?.('[data-table-choices]')?.querySelector('[data-table-filter]');
+
+    // Bootstrap's own events: they reach the document with and without jQuery.
+    document.addEventListener('show.bs.dropdown', ({ target }) => {
+        const input = inputIn(target);
+        if (input) opened.set(input, valueOf(input));
+    });
+    document.addEventListener('shown.bs.dropdown', ({ target }) => {
+        if (inputIn(target)) choicesOf(target).find('[data-choices-search]').trigger('focus');
+    });
+    document.addEventListener('hidden.bs.dropdown', ({ target }) => {
+        const input = inputIn(target);
+        if (!input) return;
+        choicesOf(input).find('[data-choices-search]').val('').trigger('input');
+        // One request for all ticks together.
+        const before = opened.get(input);
+        if (before && !sameValue(before, valueOf(input))) applyFilters(input.closest('.admin-table-filters'));
+    });
+    $(document)
+        .on('change', '[data-table-choices] [data-choice]', function () {
+            const input = inputIn(this);
+            [...input.options].find((option) => option.value === this.value).selected = this.checked;
+            showChoices(input);
+        })
+        .on('input', '[data-choices-search]', function () {
+            const asked = this.value.trim().toLowerCase();
+            $(this)
+                .closest('[data-table-choices]')
+                .find('[data-choices-row]')
+                .each(function () {
+                    // d-flex wins from the `hidden` attribute.
+                    $(this).toggleClass('d-none', !this.textContent.toLowerCase().includes(asked));
+                });
+        });
 };
 
 /** Each bar's wait after a typed date. */
@@ -169,7 +263,7 @@ const listenToFilters = () => {
             const bar = this.closest('.admin-table-filters');
             clearTimeout(typing.get(bar));
             inputsOf(bar).each(function () {
-                this.value = openingValue(this);
+                setValue(this, openingValue(this));
             });
             showPeriod(bar);
             const table = $($(bar).attr('data-table'));
@@ -179,6 +273,44 @@ const listenToFilters = () => {
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', readAddress);
     else readAddress();
+};
+
+/* ── totals ──────────────────────────────────────────────────────────────── */
+
+const totalAttribute = 'data-table-total';
+
+/** For a column's footer: { data: 'amount', footer: adminTables.total('amount') }. */
+const total = (name) => $('<span></span>').attr(totalAttribute, name).prop('outerHTML');
+
+/** From ->totals([...]), or a value the controller sent with ->withQuery(). */
+export const totalIn = (answer, name) => answer.totals?.[name] ?? answer[name] ?? '-';
+
+const listenToTotals = () => {
+    // Not at `xhr`: that also comes for an answer that arrives too late, which DataTables then does not show.
+    $(document).on('draw.dt', (event, settings) => {
+        const dt = new $.fn.dataTable.Api(settings);
+        const answer = dt.ajax.json();
+        if (!answer) return;
+        // The footer of a hidden column is not in the page, but comes back with the column.
+        const footers = dt.columns().footer().toArray().filter(Boolean);
+        const inFooter = $(footers).find(`[${totalAttribute}]`);
+        const inPage = $(`[${totalAttribute}][data-table]`).filter((i, box) => $(dt.table().node()).is($(box).attr('data-table')));
+        inFooter.add(inPage).each(function () {
+            $(this).text(totalIn(answer, this.getAttribute(totalAttribute)));
+        });
+    });
+};
+
+/** A total of all pages does not belong in a file: takes ours out of the footer, and the footer too if nothing else is in it. */
+export const withoutTotals = (data) => {
+    const ours = (cell) => Boolean(cell?.querySelector?.(`[${totalAttribute}]`));
+    const cells = (data.footerStructure || []).flat().filter(Boolean);
+    if (!cells.some(({ cell }) => ours(cell))) return;
+    for (const item of cells) if (ours(item.cell)) item.title = '';
+    if (cells.every(({ title }) => !title)) {
+        data.footer = null;
+        data.footerStructure = [];
+    }
 };
 
 /* ── load errors ─────────────────────────────────────────────────────────── */
@@ -267,8 +399,11 @@ const request = (dt, extra, dataType) => {
     });
 };
 
-/** Left out: columns with class="no-export" on their <th>, hidden columns, and the action column. class="export" keeps a
- * hidden column, or an action column that holds data and not buttons, as in an audit log. */
+/** The column of tick boxes, marked in the page: <th data-table-select>. */
+const isTickColumn = (dt, i) => dt.column(i).header().hasAttribute('data-table-select');
+
+/** Left out: columns with class="no-export" on their <th>, hidden columns, the tick boxes and the action column.
+ * class="export" keeps a hidden column, or an action column that holds data and not buttons, as in an audit log. */
 export const exportColumns = (dt) =>
     dt
         .columns()
@@ -277,7 +412,7 @@ export const exportColumns = (dt) =>
         .filter((i) => {
             const { classList } = dt.column(i).header();
             const shown = dt.column(i).visible() && dt.column(i).dataSrc() !== 'action';
-            return !classList.contains('no-export') && (shown || classList.contains('export'));
+            return !classList.contains('no-export') && !isTickColumn(dt, i) && (shown || classList.contains('export'));
         });
 
 const heading = (dt, i) => cellText(dt.column(i).header().innerHTML);
@@ -301,6 +436,8 @@ const offPageTable = (dt, rows) => {
             autoWidth: false,
             pageLength: 1,
             buttons: [],
+            // Or it would write its own settings over the page's.
+            stateSave: false,
             dom: 't',
         });
 };
@@ -384,6 +521,7 @@ const exportTable = async (type, e, dt, button, config, name) => {
             columns,
             customizeData: (data) => {
                 data.body = body.map((row) => row.map((cell) => cellFor[type](cell)));
+                withoutTotals(data);
             },
         },
     };
@@ -453,6 +591,116 @@ const exportMenu = (title, types = ['excel', 'csv', 'pdf', 'print', 'copy']) => 
     ];
 };
 
+/* ── columns, refresh and remembered settings ────────────────────────────── */
+
+/** How each table was set up by its page: before the admin, or what the browser remembers, changed it. */
+const pageSetup = new WeakMap();
+
+/** [[2, 'desc']], also when a page writes [2, 'desc'], { idx: 2, dir: 'desc' } or { name, dir }, or DataTables adds more to it. */
+export const plainOrder = (order) =>
+    (Array.isArray(order) && (order.length === 0 || typeof order[0] === 'object') ? order : [order]).map((sort) => (Array.isArray(sort) ? sort.slice(0, 2) : [sort.idx ?? sort.name, sort.dir]));
+
+/** Read once for each table, the first time it is asked. */
+const setupOf = (dt) => {
+    const table = dt.table().node();
+    if (!pageSetup.has(table)) pageSetup.set(table, { visible: dt.columns().visible().toArray(), order: plainOrder(dt.order()), length: dt.page.len() });
+    return pageSetup.get(table);
+};
+
+/** A name for each column that stays the same when an update adds a column: its data, with its place when that is not enough. */
+export const columnKeys = (sources) =>
+    sources.map((source, i) => (typeof source === 'string' && sources.indexOf(source) === sources.lastIndexOf(source) ? source : `${i}:${source}`));
+
+/** What the browser keeps: only what the admin changed. So a new version of the page still reaches those who changed nothing. */
+export const settingsToKeep = (keys, setup, now) => {
+    const kept = { columns: {} };
+    keys.forEach((key, i) => {
+        if (now.visible[i] !== setup.visible[i]) kept.columns[key] = now.visible[i];
+    });
+    if (!sameValue(now.order, setup.order)) kept.order = now.order.filter(([i]) => Number.isInteger(i)).map(([i, direction]) => [keys[i], direction]);
+    if (now.length !== setup.length) kept.length = now.length;
+    return kept;
+};
+
+/** The same, as DataTables reads it. What the page no longer has is left out: a column, a sort, a number of rows. */
+export const settingsToLoad = (keys, setup, kept, { sizes, sortable }) => {
+    // The browser's storage can hold anything, and an error here would keep the list from opening, every time.
+    const visible = (key, i) => (typeof kept.columns?.[key] === 'boolean' ? kept.columns[key] : setup.visible[i]);
+    const state = { columns: keys.map((key, i) => ({ visible: visible(key, i) })) };
+    if (Array.isArray(kept.order)) {
+        const order = kept.order
+            .filter((sort) => Array.isArray(sort) && ['asc', 'desc'].includes(sort[1]))
+            .map(([key, direction]) => [keys.indexOf(key), direction])
+            .filter(([i]) => i >= 0 && sortable[i]);
+        // An empty list is a choice: not sorted. An order that lost its columns is not.
+        if (order.length || !kept.order.length) state.order = order;
+    }
+    if (sizes.includes(kept.length)) state.length = kept.length;
+    return state;
+};
+
+const keysOf = (dt) => columnKeys(dt.columns().dataSrc().toArray());
+
+const pageSizes = (lengthMenu) => (Array.isArray(lengthMenu[0]) ? lengthMenu[0] : lengthMenu).map((size) => size.value ?? size);
+
+/** DataTables' own `stateSave` also keeps the search and the page: an admin who comes back would think rows are missing. */
+const remembering = {
+    // No end date. DataTables forgets after two hours.
+    stateDuration: 0,
+    stateSaveParams(settings, state) {
+        const dt = new $.fn.dataTable.Api(settings);
+        const now = { visible: dt.columns().visible().toArray(), order: plainOrder(dt.order()), length: dt.page.len() };
+        const kept = settingsToKeep(keysOf(dt), setupOf(dt), now);
+        for (const name of Object.keys(state)) if (name !== 'time') delete state[name];
+        state.adminTables = kept;
+    },
+    stateLoadParams(settings, state) {
+        const dt = new $.fn.dataTable.Api(settings);
+        const setup = setupOf(dt);
+        const kept = state.adminTables || {};
+        for (const name of Object.keys(state)) if (name !== 'time') delete state[name];
+        const sizes = pageSizes(dt.init().lengthMenu || $.fn.dataTable.defaults.lengthMenu);
+        Object.assign(state, settingsToLoad(keysOf(dt), setup, kept, { sizes, sortable: dt.columns().orderable().toArray() }));
+    },
+};
+
+/** The columns an admin may hide: not the tick boxes, the action column, or a <th class="always">. */
+export const choosableColumns = (dt) =>
+    dt
+        .columns()
+        .indexes()
+        .toArray()
+        .filter((i) => !dt.column(i).header().classList.contains('always') && !isTickColumn(dt, i) && dt.column(i).dataSrc() !== 'action');
+
+const columnsButton = () => ({
+    extend: 'collection',
+    text: escapeHtml(text('columns')),
+    className: 'btn-sm btn-secondary',
+    init: (dt) => void setupOf(dt),
+    buttons: [
+        // Buttons shows this text as HTML.
+        (dt) => ({ extend: 'columnsToggle', columns: choosableColumns(dt), columnText: (dt, i) => escapeHtml(heading(dt, i)) }),
+        {
+            text: escapeHtml(text('standardColumns')),
+            action: (e, dt) => setupOf(dt).visible.forEach((visible, i) => dt.column(i).visible(visible)),
+        },
+    ],
+});
+
+const refreshButton = () => ({
+    text: escapeHtml(text('refresh')),
+    className: 'btn-sm btn-secondary',
+    action: (e, dt) => dt.ajax.reload(null, false),
+});
+
+/** Export, Columns and Refresh. Leave one out with `false`, or name the file types: { export: ['csv'], columns: false }. */
+const buttons = (title, { export: files = true, columns = true, refresh = true } = {}) => [
+    ...(files ? exportMenu(title, files === true ? undefined : files) : []),
+    // Older versions of Buttons have the column menu in a file of its own.
+    ...(columns && buttonTypes().columnsToggle ? [columnsButton()] : []),
+    ...(refresh ? [refreshButton()] : []),
+];
+
 /* ── row actions ─────────────────────────────────────────────────────────── */
 
 /** Did it work? The answer can refuse with `success: false` or a filled `error`. Empty, 0 and 200 in `error` mean success. */
@@ -475,8 +723,9 @@ const acting = new Set();
  * Asks first, posts with the CSRF token, says what the server answered, and reloads the table on the same page.
  * The box stays open, with its buttons off, until the server has answered.
  * `ask` adds a text box: { name: 'reason', label: 'Reason', maxlength: 200, required: true }.
+ * `done` hears how it ended, before the table reloads: 'success', 'failed' or 'unsure'.
  */
-const rowAction = (table, { url, data = {}, confirm, ask = null, type = 'POST' }) => {
+const rowAction = (table, { url, data = {}, confirm, ask = null, type = 'POST', done = () => {} }) => {
     const key = JSON.stringify([type, url, data]);
     if (acting.has(key)) return;
     acting.add(key);
@@ -509,6 +758,7 @@ const rowAction = (table, { url, data = {}, confirm, ask = null, type = 'POST' }
                 const ok = succeeded(answer);
                 const reason = answer.message || (typeof answer.error === 'string' && !ok ? answer.error : '');
                 message(ok ? 'green' : 'red', text(ok ? 'success' : 'error'), [reason, firstErrors(answer.validation)].filter(Boolean).join(' '));
+                done(ok ? 'success' : 'failed');
                 table.ajax.reload(null, false);
             })
             .fail((xhr) => {
@@ -518,6 +768,7 @@ const rowAction = (table, { url, data = {}, confirm, ask = null, type = 'POST' }
                 if (outcome === 'success') message('green', text('success'), '');
                 else if (outcome === 'unsure') message('orange', text('unsure'), text('actionUnsure'));
                 else message('red', text('error'), xhr.status === 422 ? firstErrors(answer.errors) || answer.message : text('actionFailed'));
+                done(outcome);
                 table.ajax.reload(null, false);
             });
     };
@@ -548,6 +799,76 @@ const rowAction = (table, { url, data = {}, confirm, ask = null, type = 'POST' }
             cancel: { text: text('cancel') },
         },
     });
+};
+
+/* ── bulk actions ────────────────────────────────────────────────────────── */
+
+/** Ticks count only for rows on screen that can still be ticked. */
+export const stillTicked = (ticked, onScreen) => new Set(onScreen.filter((id) => ticked.has(id)));
+
+/**
+ * Buttons for the ticked rows, above the table while something is ticked. The rows get their boxes from ->selectable() in the
+ * controller, in the column with <th data-table-select>. Each action posts `ids` and `action`, for runBulk() on the server:
+ *
+ *   adminTables.bulkActions(table, { url, actions: [
+ *       { name: 'reject', label: 'Reject', className: 'btn-danger', confirm: 'Reject :count rows?', ask: { name: 'reason', label: 'Reason' } },
+ *   ] });
+ */
+const bulkActions = (table, { url, actions }) => {
+    const container = $(table.table().container());
+    const cell = table.columns().header().toArray().find((header) => header.hasAttribute('data-table-select'));
+    if (!cell) throw new Error('bulkActions() needs a column with <th data-table-select>.');
+
+    let ticked = new Set();
+    const boxes = () => $(table.table().body()).find('input[data-select-row]').toArray();
+    const all = $('<input type="checkbox" class="form-check-input" />').attr('aria-label', text('selectPage'));
+    const count = $('<span class="me-1" role="status"></span>');
+    const bar = $('<div class="admin-table-bulk alert alert-secondary d-flex flex-wrap align-items-center gap-2 py-2 mb-2"></div>').append(count);
+
+    const show = () => {
+        const shown = boxes();
+        for (const box of shown) box.checked = ticked.has(box.value);
+        all.prop({ checked: shown.length > 0 && ticked.size === shown.length, indeterminate: ticked.size > 0 && ticked.size < shown.length, disabled: shown.length === 0 });
+        count.text(text('selected').replace(':count', ticked.size));
+        bar.toggleClass('d-none', ticked.size === 0);
+    };
+    const tick = (ids) => {
+        ticked = new Set(ids);
+        show();
+    };
+
+    for (const { name, label, className = 'btn-primary', confirm = `${label}?`, ask } of actions) {
+        $('<button type="button" class="btn btn-sm"></button>')
+            .addClass(className)
+            .text(label)
+            .on('click', () =>
+                rowAction(table, {
+                    url,
+                    data: { ids: [...ticked], action: name },
+                    confirm: confirm.replace(':count', ticked.size),
+                    ask,
+                    // After a refusal the ticks stay, so the refused rows can be unticked.
+                    done: (outcome) => outcome === 'success' && tick([]),
+                }),
+            )
+            .appendTo(bar);
+    }
+    $('<button type="button" class="btn btn-sm btn-link"></button>')
+        .text(text('clear'))
+        .on('click', () => tick([]))
+        .appendTo(bar);
+
+    // A click on the heading would sort the column.
+    all.on('click', (event) => event.stopPropagation()).on('change', function () {
+        tick(this.checked ? boxes().map((box) => box.value) : []);
+    });
+    $(cell).append(all);
+    container.prepend(bar);
+    $(table.table().body()).on('change', 'input[data-select-row]', function () {
+        tick(this.checked ? [...ticked, this.value] : [...ticked].filter((id) => id !== this.value));
+    });
+    table.on('draw', () => tick(stillTicked(ticked, boxes().map((box) => box.value))));
+    show();
 };
 
 /* ── settings ────────────────────────────────────────────────────────────── */
@@ -583,7 +904,7 @@ export const changeSettings = (current, settings) => {
 
 /** The standard settings and words, with the app's own over them. */
 export const settingsWith = (own, words = {}) => {
-    const settings = [standard, { language: words }, own === true ? {} : own].reduce(changeSettings, {});
+    const settings = [standard, { language: words }, own.stateSave ? remembering : {}, own === true ? {} : own].reduce(changeSettings, {});
     const menu = settings.lengthMenu.flat();
     // The app's own page sizes may not have ours.
     if (own.pageLength === undefined && !menu.some((size) => (size.value ?? size) === settings.pageLength)) settings.pageLength = menu[0].value ?? menu[0];
@@ -594,7 +915,8 @@ export const settingsWith = (own, words = {}) => {
 
 /**
  * With `defaults`, every table on every page gets our standard settings: { defaults: true }, or { defaults: { pageLength: 50 } }
- * to change some. Without it, DataTables' own settings stay.
+ * to change some. With { stateSave: true } in it, each browser remembers the columns, the sorting and the rows per page.
+ * Without `defaults`, DataTables' own settings stay.
  */
 export default function installAdminTables(jQuery, { defaults = false } = {}) {
     if (window.adminTables) return;
@@ -603,6 +925,8 @@ export default function installAdminTables(jQuery, { defaults = false } = {}) {
     $.trim ??= (value) => String(value ?? '').trim();
     listenToFilters();
     listenToErrors();
+    listenToChoices();
+    listenToTotals();
     if (defaults) changeSettings($.fn.dataTable.defaults, settingsWith(defaults, (window.adminTablesText || {}).table));
-    window.adminTables = { exportMenu, rowAction };
+    window.adminTables = { buttons, exportMenu, total, rowAction, bulkActions };
 }

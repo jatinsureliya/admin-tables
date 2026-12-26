@@ -5,8 +5,9 @@ namespace Shree\AdminTables;
 use Closure;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Carbon;
-use LogicException;
+use Illuminate\Support\Str;
 
 /**
  * Filters and totals for table controllers. An empty or unreadable value is not applied; "0" is a real value.
@@ -15,17 +16,18 @@ use LogicException;
 trait FiltersTables
 {
     /**
-     * Exact matches: ['status', 'group' => 'group_id'] reads `status` and `group` from the request.
+     * Exact matches: ['status', 'group' => 'group_id'] reads `status` and `group` from the request. Several values, as
+     * status[]=0&status[]=1, find the rows with any of them.
      *
      * @param  array<int|string, string>  $columns
      */
     protected function filterExact(Builder $query, Request $request, array $columns): Builder
     {
         foreach ($columns as $name => $column) {
-            $value = $request->input(is_int($name) ? $column : $name);
+            $values = $this->chosen($request, is_int($name) ? $column : $name);
 
-            if (is_scalar($value) && (string) $value !== '') {
-                $query->where($query->qualifyColumn($column), $value);
+            if ($values !== []) {
+                $query->whereIn($query->qualifyColumn($column), $values);
             }
         }
 
@@ -35,8 +37,8 @@ trait FiltersTables
     /**
      * Exact matches on columns that have a list on the model. ['status', 'type' => 'description_id'] reads `status`, which
      * must be in getStatusAll(), and `type`, which must be in getTypeAll(). When the request has another name than the list,
-     * give both: ['how' => ['description_id', 'type']]. A value that is not in the list gives no rows: MySQL would read "abc"
-     * as 0 and give the rows of that status.
+     * give both: ['how' => ['description_id', 'type']]. Several values find the rows with any of them. A value that is not
+     * in the list finds nothing: MySQL would read "abc" as 0 and give the rows of that status.
      *
      * @param  array<int|string, string|array{string, string}>  $columns
      */
@@ -47,12 +49,67 @@ trait FiltersTables
             [$column, $list] = is_array($column) ? $column : [$column, $name];
             // Read even when nobody filters, so a list that does not exist shows at once.
             $rows = Lists::rows($query->getModel()::class, $list);
-            $value = $request->input($name);
+            $values = $this->chosen($request, $name);
 
-            if (is_scalar($value) && (string) $value !== '') {
-                $row = $rows[Lists::key($value)] ?? null;
-                $query->whereIn($query->qualifyColumn($column), $row === null ? [] : [$row['id']]);
+            if ($values !== []) {
+                $known = array_intersect_key($rows, array_flip(array_map(Lists::key(...), $values)));
+                $query->whereIn($query->qualifyColumn($column), array_column($known, 'id'));
             }
+        }
+
+        return $query;
+    }
+
+    /**
+     * Rows that contain the text: ['email', 'member' => 'user.username'] reads `email` and `member`, and looks for the
+     * second in a relation. It reads the whole table, so for a very long list use filterExact().
+     *
+     * @param  array<int|string, string>  $columns
+     */
+    protected function filterText(Builder $query, Request $request, array $columns): Builder
+    {
+        foreach ($columns as $name => $column) {
+            $text = $request->input(is_int($name) ? $column : $name);
+            $like = is_scalar($text) ? Like::contains((string) $text) : '%%';
+
+            if ($like !== '%%') {
+                $relation = Str::beforeLast($column, '.');
+                // Without a dot, or with the table's own name before it, it is a column.
+                $relation === $column || ($relation === $query->getModel()->getTable() && ! $query->getModel()->isRelation($relation))
+                    ? $query->where($query->qualifyColumn($column), 'like', $like)
+                    : $query->whereHas($relation, fn (Builder $query) => $query->where($query->qualifyColumn(Str::afterLast($column, '.')), 'like', $like));
+            }
+        }
+
+        return $query;
+    }
+
+    /**
+     * Yes and No for columns that hold 1 or 0: ['active' => 'is_active']. For a column that is empty or not, such as
+     * `email_verified_at`, use filterFilled().
+     *
+     * @param  array<int|string, string>  $columns
+     */
+    protected function filterYesNo(Builder $query, Request $request, array $columns): Builder
+    {
+        foreach ($columns as $name => $column) {
+            $yes = $this->yesOrNo($request, is_int($name) ? $column : $name);
+            $query->when($yes !== null, fn (Builder $query) => $query->where($query->qualifyColumn($column), $yes));
+        }
+
+        return $query;
+    }
+
+    /**
+     * Yes finds rows where the column has a value, No where it is NULL: ['verified' => 'email_verified_at'].
+     *
+     * @param  array<int|string, string>  $columns
+     */
+    protected function filterFilled(Builder $query, Request $request, array $columns): Builder
+    {
+        foreach ($columns as $name => $column) {
+            $yes = $this->yesOrNo($request, is_int($name) ? $column : $name);
+            $query->when($yes !== null, fn (Builder $query) => $query->whereNull($query->qualifyColumn($column), not: $yes));
         }
 
         return $query;
@@ -93,29 +150,27 @@ trait FiltersTables
 
     /**
      * The total of a column over every row the filters and the search leave, on all pages:
-     * DataTables::eloquent($query)->withQuery('total', $this->totalOf('amount'))
+     * DataTables::eloquent($query)->withQuery('total', $this->totalOf('amount')). For several, ->totals() is shorter.
      */
     protected function totalOf(string $column, int $decimals = 2): Closure
     {
         return function (Builder $query) use ($column, $decimals): string {
-            if (! empty($query->getQuery()->groups)) {
-                throw new LogicException('totalOf() cannot add up a grouped query. Total it over a subquery.');
-            }
+            return Totals::format(Totals::of($query, [$column])[$column], $decimals);
+        };
+    }
 
-            // Yajra hands over the query with its page still on it: with an offset left in, totals are 0 from page 2.
-            $rows = $query->toBase()
-                ->cloneWithout(['columns', 'orders', 'limit', 'offset'])
-                ->cloneWithoutBindings(['select', 'order']);
-            $model = $query->getModel();
-            $amount = $query->qualifyColumn($column);
+    /** @return array<int, scalar> what a drop-down sent: one value or several, without empty ones */
+    private function chosen(Request $request, string $name): array
+    {
+        return array_values(array_filter(Arr::wrap($request->input($name)), fn (mixed $value) => is_scalar($value) && (string) $value !== ''));
+    }
 
-            // Sorting by a to-many relation joins it and repeats rows: each row's amount counts once.
-            if (! empty($rows->joins) && str_starts_with($amount, $model->getTable().'.')) {
-                $rows = $model->newQueryWithoutScopes()->toBase()
-                    ->whereIn($model->getQualifiedKeyName(), $rows->select($model->getQualifiedKeyName()));
-            }
-
-            return number_format((float) $rows->sum($amount), $decimals);
+    private function yesOrNo(Request $request, string $name): ?bool
+    {
+        return match ($request->input($name)) {
+            '1', 1, true => true,
+            '0', 0, false => false,
+            default => null,
         };
     }
 }

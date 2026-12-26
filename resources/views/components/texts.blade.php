@@ -25,6 +25,12 @@
         'actionFailed' => $word('Something went wrong. Please try again.'),
         'unsure' => $word('Please check'),
         'actionUnsure' => $word('The server did not say if it worked. Check the list before you try again.'),
+        'columns' => $word('Columns'),
+        'standardColumns' => $word('Show the standard columns'),
+        'refresh' => $word('Refresh'),
+        'selected' => $word(':count selected'),
+        'selectPage' => $word('Select all rows on this page'),
+        'clear' => $word('Clear'),
         // DataTables' own words, for installAdminTables($, { defaults: true }).
         'table' => [
             'search' => $word('Search').':',

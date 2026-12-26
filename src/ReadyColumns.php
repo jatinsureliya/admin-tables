@@ -111,6 +111,26 @@ trait ReadyColumns
         });
     }
 
+    /**
+     * A tick box for each row, for adminTables.bulkActions(). The page needs { data: 'select' } with <th data-table-select>.
+     * With $when, a function that gets the row, only rows it says yes to have one. The server checks again in runBulk().
+     */
+    public function selectable(?Closure $when = null, string $column = 'select'): static
+    {
+        return $this->addColumn($column, function ($record) use ($when) {
+            if ($when && ! $when($record)) {
+                return '';
+            }
+
+            $key = (string) $record->getKey();
+            if ($key === '') {
+                throw new LogicException('selectable() needs the key of each row: add it to the select of the query.');
+            }
+
+            return new HtmlString('<input type="checkbox" class="form-check-input" data-select-row value="'.e($key).'" aria-label="'.e(__('Select this row')).'">');
+        });
+    }
+
     /** @param  string|array<int, string>  $columns */
     private function each(string|array $columns, ?string $as, Closure $show): static
     {
