@@ -2,7 +2,7 @@
 
 Until 1.0.0, a new minor version (0.2 to 0.3) may change how something works. This file says what to do then.
 
-## 0.5.0 - not released yet
+## 0.5.0 - 2026-12-26
 
 Pages written for 0.4 work without a change. One thing to check: if your app added its own `badge`, `date`, `money`, `image`
 or `actions` to the table, as a macro or in a class that extends `AdminTable`, rename it. On a server, run
