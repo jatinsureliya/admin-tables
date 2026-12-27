@@ -16,10 +16,10 @@
         : ["filter_{$name}_period$suffix", "filter_{$name}_from$suffix", "filter_{$name}_to$suffix"];
     $day = fn ($date) => $date->toDateString();
     $periods = [
-        [__('Today'), $day(now()), $day(now())],
-        [__('Last 7 days'), $day(now()->subDays(6)), $day(now())],
-        [__('This month'), $day(now()->startOfMonth()), $day(now())],
-        [__('Last month'), $day(now()->subMonthNoOverflow()->startOfMonth()), $day(now()->subMonthNoOverflow()->endOfMonth())],
+        ['today', __('Today'), $day(now()), $day(now())],
+        ['last_7_days', __('Last 7 days'), $day(now()->subDays(6)), $day(now())],
+        ['this_month', __('This month'), $day(now()->startOfMonth()), $day(now())],
+        ['last_month', __('Last month'), $day(now()->subMonthNoOverflow()->startOfMonth()), $day(now()->subMonthNoOverflow()->endOfMonth())],
     ];
 @endphp
 
@@ -28,8 +28,8 @@
         <label class="input-group-text" for="{{ $periodId }}">{{ $label }}</label>
         <select class="form-select form-select-sm" id="{{ $periodId }}" data-filter-period>
             <option value="" data-from="" data-to="">{{ __('Any date') }}</option>
-            @foreach ($periods as $i => [$period, $from, $to])
-                <option value="{{ $i }}" data-from="{{ $from }}" data-to="{{ $to }}">{{ $period }}</option>
+            @foreach ($periods as $i => [$key, $period, $from, $to])
+                <option value="{{ $i }}" data-period="{{ $key }}" data-from="{{ $from }}" data-to="{{ $to }}">{{ $period }}</option>
             @endforeach
             <option value="custom" @if (! $compact) hidden @endif>{{ __('Chosen dates') }}</option>
         </select>

@@ -4,9 +4,12 @@ namespace Shree\AdminTables;
 
 use Closure;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 
 /**
@@ -179,6 +182,59 @@ trait FiltersTables
         return function (Builder $query) use ($column, $decimals): string {
             return Totals::format(Totals::of($query, [$column])[$column], $decimals);
         };
+    }
+
+    /**
+     * The choices of <x-admin-tables::select :search="route(...)">: the first 20 rows with the asked text in one of $columns, by
+     * the first of them. A row that is exactly the asked text comes on top. $text makes what the admin reads:
+     *
+     *   return $this->searchOptions($request, User::query(), ['username', 'fullname'], fn (User $user) => $user->username);
+     *
+     * Everyone who may open this route can read all these texts: give it the same rights as the list.
+     *
+     * @param  array<int, string>  $columns  columns of the model itself
+     * @param  Closure(mixed): mixed  $text
+     */
+    protected function searchOptions(Request $request, Builder $query, array $columns, Closure $text): JsonResponse
+    {
+        $most = 20;
+        $id = $request->input('id');
+
+        if ($id !== null) {
+            // The name of one choice, for a page that was opened from an address. MySQL finds row 55 for "55abc".
+            $rows = is_scalar($id) ? $query->whereKey($id)->get()->filter(fn (Model $row) => (string) $row->getKey() === (string) $id) : new Collection;
+        } else {
+            $asked = $request->input('search');
+            $asked = is_scalar($asked) ? trim((string) $asked) : '';
+            if (! $query->getQuery()->orders) {
+                $query->orderBy($query->qualifyColumn($columns[0]))->orderBy($query->getModel()->getQualifiedKeyName());
+            }
+            $with = fn (string $how, string $value) => $query->clone()
+                ->when($value !== '', fn (Builder $query) => $query->where(function (Builder $query) use ($columns, $how, $value) {
+                    foreach ($columns as $column) {
+                        $query->orWhere($query->qualifyColumn($column), $how, $value);
+                    }
+                }))->limit($most + 1)->get();
+
+            // Two queries: sorting by "is it exactly this" would read the whole table every time.
+            $rows = $with('like', $asked === '' ? '' : Like::contains($asked));
+            if ($asked !== '') {
+                // MySQL finds the number 9001 for "9001abc".
+                $plain = fn (mixed $value) => Str::lower(Str::ascii((string) $value));
+                $exact = $with('=', $asked)->filter(fn (Model $row) => array_filter($columns, fn (string $column) => $plain($row->getRawOriginal($column)) === $plain($asked)) !== []);
+                $rows = $exact->concat($rows)->unique(fn (Model $row) => $row->getKey())->values();
+            }
+        }
+
+        return new JsonResponse([
+            // A choice without a name would look like no choice.
+            'options' => $rows->take($most)->map(function (Model $row) use ($text) {
+                $name = trim((string) $text($row));
+
+                return ['id' => (string) $row->getKey(), 'text' => $name === '' ? '#'.$row->getKey() : $name];
+            })->values(),
+            'more' => $rows->count() > $most,
+        ]);
     }
 
     /**

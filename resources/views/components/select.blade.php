@@ -6,21 +6,47 @@
 
     With `multiple` it is a menu with tick boxes, and `selected` can be a list. The list reloads when the menu closes. With
     more than 10 choices the menu has a search box.
+
+    With `search`, the address of a route that answers with searchOptions(), it asks the server for choices while someone types.
 --}}
 @aware(['table' => '#tblList'])
-@props(['name', 'label' => null, 'options' => null, 'model' => null, 'list' => null, 'selected' => null, 'all' => true, 'multiple' => false])
+@props(['name', 'label' => null, 'options' => null, 'model' => null, 'list' => null, 'selected' => null, 'all' => true, 'multiple' => false, 'search' => null])
 
 @php
     // __('Status') is a whole file where the app has lang/en/status.php.
     $label ??= is_string($words = __(Str::headline($name))) ? $words : Str::headline($name);
-    $options ??= $model === null
+    if ($search !== null && $multiple) {
+        throw new LogicException("The select \"$name\" cannot have both :search and multiple.");
+    }
+    $options ??= $search !== null ? [] : ($model === null
         ? throw new LogicException("Give the select \"$name\" a :model or :options.")
-        : Shree\AdminTables\Lists::names($model, $list ?? $name);
+        : Shree\AdminTables\Lists::names($model, $list ?? $name));
     $opensOn = array_map('strval', Arr::wrap($selected instanceof Illuminate\Contracts\Support\Arrayable ? $selected->toArray() : $selected));
+    if ($search !== null) {
+        $opensOn = array_filter($opensOn, fn ($value) => $value !== '');
+    }
 @endphp
 @php($id = 'filter_'.$name.($table === '#tblList' ? '' : '_'.ltrim($table, '#.')))
 
-@if ($multiple)
+@if ($search !== null)
+    <div class="input-group input-group-sm w-auto" data-table-search="{{ $search }}" @if ($all) data-all @endif>
+        <label class="input-group-text" for="{{ $id }}">{{ $label }}</label>
+        <input type="text" class="form-select form-select-sm" style="max-width: 12rem" id="{{ $id }}" maxlength="100" autocomplete="off" @if ($all) placeholder="{{ __('All') }}" @endif
+            role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="{{ $id }}_list" />
+        <div class="dropdown-menu py-1" style="top: 100%; min-width: 100%; max-width: 20rem; max-height: 20rem; overflow-y: auto" data-search-menu>
+            <ul class="list-unstyled mb-0" id="{{ $id }}_list" role="listbox" aria-label="{{ $label }}"></ul>
+            <div class="px-3 py-1 small text-body-secondary" role="status"></div>
+        </div>
+        <select hidden data-table-filter="{{ $name }}" aria-label="{{ $label }}" data-any-value>
+            @if ($all || $opensOn === [])
+                <option value="">{{ __('All') }}</option>
+            @endif
+            @foreach ($opensOn as $value)
+                <option value="{{ $value }}" selected>#{{ $value }}</option>
+            @endforeach
+        </select>
+    </div>
+@elseif ($multiple)
     <div class="input-group input-group-sm w-auto" data-table-choices>
         <label class="input-group-text" for="{{ $id }}">{{ $label }}</label>
         <button type="button" class="form-select form-select-sm text-start" style="width: auto; max-width: 16rem" id="{{ $id }}" data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false" data-choices-button></button>

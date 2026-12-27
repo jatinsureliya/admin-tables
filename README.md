@@ -10,6 +10,10 @@ Filters, totals, exports and row actions for server-side admin tables. It adds t
 - Excel, CSV, PDF, Print and Copy of **every** filtered row, not just the page on screen
 - Confirm, send, and reload for row buttons such as Approve and Reject
 - Tick boxes and actions for many rows at once, with the rows locked: all of them change, or none
+- Rows in an order of their own, changed by dragging or with the arrow keys, and safe with two admins at once
+- Tabs with the number of rows in each, and a drop-down that searches on the server
+- Filters that an admin saves under a name, and a header that stays in view
+- `php artisan make:admin-table Banner` for a first version of a list
 - Columns to show and hide, a Refresh button, and settings that the browser remembers
 - A message with Retry, instead of a browser alert, when a list cannot load
 - A test helper that loads, searches and sorts every admin table
@@ -139,6 +143,8 @@ In `resources/views/admin/users.blade.php`, inside your admin layout:
     });
 </script>
 ```
+
+For a model whose table is there, `php artisan make:admin-table User` [writes these two files](#make-a-list) for you.
 
 **More examples**, one for each kind of use, are in [docs/examples.md](docs/examples.md): a complete page with Approve and
 Reject, every filter, totals, columns, exports, row actions, two lists on a page, languages and tests.
@@ -314,6 +320,30 @@ Tag::img(['url' => $url, 'alt' => $name, 'size' => 'small']);
 - To change how it looks, extend it, and name your class in `config/admin-tables.php` so the tables use it too:
   `'tag' => App\Services\Tag::class`.
 
+### Make a list
+
+```bash
+php artisan make:admin-table Banner
+```
+
+It reads the table of `App\Models\Banner`, writes `app/Http/Controllers/Admin/BannerController.php` and
+`resources/views/admin/banners/index.blade.php`, and prints the two routes to add. It is a start: change both files as you like.
+
+| Column | In the list |
+|---|---|
+| with a list on the model, such as `getStatusAll()` | a badge and a drop-down |
+| decimal | an amount |
+| a date | a date and its period: `created_at` in the bar, the others under "More filters" |
+| yes or no | as it is, with a filter under "More filters" |
+| `$hidden`, encrypted or hashed, or `password`, `token`, `secret`, `api_key` in its name | left out |
+| `updated_at`, `deleted_at`, long text, JSON, and `user_id` of a relation | left out |
+
+- The query selects only the columns of the page, so what is left out is not sent either. **Check the rest yourself:** a private column
+  can have any name.
+- A file that is there stays, unless you add `--force`. The routes are yours: put them behind your admin's sign-in.
+- The page has no layout. To put yours into every new page, run `php artisan vendor:publish --tag=admin-tables-stubs` and change
+  `stubs/admin-table.view.stub`.
+
 ### Standard settings
 
 `installAdminTables($, { defaults: true })` gives every table server-side loading, 25 rows, 25/50/100 rows to choose from,
@@ -326,6 +356,14 @@ full page buttons, the first column in descending order and the usual layout. **
 - For more than 100 rows, also raise `max_length` in `config/datatables.php`.
 - For columns that fold away on a phone, install and import `datatables.net-responsive-bs5`.
 - The words, such as Search and Next, come from `<x-admin-tables::texts />`.
+
+**A header that stays in view:** `installAdminTables($, { defaults: true, stickyHeader: '50px' })`, with the height of the bar at the top
+of your page, or `true` when there is none. A page turns it off with `stickyHeader: false` in its own `DataTable({...})`.
+
+- It works only when no element around the list has `overflow`. The browser console names the one that stops it. For AdminLTE 4, add
+  `.app-main { overflow: visible !important; }`. A list wider than the screen then makes the whole page wider, so use
+  `datatables.net-responsive-bs5` with it.
+- It does nothing on a list with `scrollX` or `scrollY`.
 
 ### Filters
 
@@ -343,6 +381,8 @@ full page buttons, the first column in descending order and the usual layout. **
 | `<x-admin-tables::dates name="paid" compact />` | `filterDates($query, $request, 'paid_at', 'paid')` | Dates from and to, both days included |
 | `<x-admin-tables::range name="credit" />` | `filterRange($query, $request, ['credit' => 'wallet.balance'])` | Numbers from and to, both included |
 | `<x-admin-tables::select ... multiple />` | `filterLists` or `filterExact`, as for one value | Any of the chosen values |
+| `<x-admin-tables::select name="user" :search="route(...)" />` | `filterExact($query, $request, ['user' => 'user_id'])` | The row chosen from a long list |
+| `<x-admin-tables::tabs name="status" :model="..." />` | `->tabs('status')` on the table | The open tab |
 
 - `multiple` is a menu with tick boxes. With more than 10 choices it has a search box, so it also suits a long list from which
   people choose one. The list reloads when the menu closes.
@@ -372,6 +412,55 @@ full page buttons, the first column in descending order and the usual layout. **
   that sets it to "All".
 - The name in a label is the filter's `<label>`, else its `aria-label`, else its request name.
 - It needs Bootstrap's `collapse` script, which `import 'bootstrap'` has.
+
+**A drop-down that searches on the server**, for a list too long to put in the page:
+
+```blade
+<x-admin-tables::select name="user" :label="__('User')" :search="route('admin.users.options')" />
+```
+
+```php
+public function options(Request $request)
+{
+    return $this->searchOptions($request, User::query(), ['name', 'email'], fn (User $user) => $user->name);
+}
+```
+
+- It answers with the first 20 rows that have the text in one of the columns, sorted by the first. A row that is exactly the text
+  comes on top.
+- **Give the route the same rights as the list.** Everyone who can open it can read the names of all your users.
+- As in every filter, put an `or` in your own query into one group: `->where(fn ($query) => $query->where(...)->orWhere(...))`.
+- In the page address stands the key, `?user=55`. The page then asks for its name, and shows `#55` when there is none.
+- One choice only. Not together with `multiple`.
+
+**Tabs.** They read the same list as a drop-down, and go in the filter bar:
+
+```blade
+<x-admin-tables::filters>
+    <x-admin-tables::tabs name="status" :model="App\Models\Withdrawal::class" />
+</x-admin-tables::filters>
+```
+
+```php
+return DataTables::eloquent($query)->tabs('status')->toJson(); // and no 'status' in filterLists()
+```
+
+- The numbers count every other filter and the search. They take one more query for each load of the list: for a long list, add an index
+  on the column. A file does not wait for them.
+- When the column has another name: `->tabs('type', column: 'type_id')`. `list:` names another list, here and in the page.
+- The line under the list then says "1 to 12 of 12 (from 352)". `totals()` adds up the open tab.
+- It refuses a grouped, united or `distinct` query.
+
+**Saved filters.** An admin gives the filters a name, and picks them again later:
+
+```blade
+<x-admin-tables::filters :saved="auth()->id()">
+```
+
+- They are kept **in this browser** only, 20 for each list. A period such as "This month" stays that period, also next month.
+- A hidden box, such as the member the page is about, is not saved.
+- The value of `saved` keeps two admins on one computer apart, but it is no lock: whoever uses that browser can read them. Leave it out
+  where a computer is shared and the filters hold names or phone numbers.
 
 ### Totals
 
@@ -464,6 +553,61 @@ What stays with your app:
 Put the tick boxes in the **second** column: on a phone the first holds the "+" that opens a row. A later column's number in `order`
 then goes up by one.
 
+### The order of the rows
+
+For banners, categories and other rows with a `position`:
+
+```bash
+npm install datatables.net-rowreorder-bs5
+```
+
+```js
+import 'datatables.net-rowreorder-bs5';                                          // in app.js, after DataTable.use($)
+```
+
+```css
+@import 'datatables.net-rowreorder-bs5/css/rowReorder.bootstrap5.min.css';       /* in app.css */
+```
+
+```php
+use Shree\AdminTables\ReordersRows;
+
+// data()
+return DataTables::eloquent(Banner::query())->reorderable()->toJson();
+
+// reorder(), a POST route
+return $this->runReorder($request, Banner::query(), 'position');
+```
+
+```js
+const table = $('#tblList').DataTable({
+    ...
+    columns: [
+        { data: 'id' },
+        { data: 'reorder', orderable: false, searchable: false },   // second, as the tick boxes
+        { data: 'title' },
+        { data: 'position', orderable: true },
+    ],
+    order: [[3, 'asc']],
+});
+adminTables.reorder(table, { url: @js(route('admin.banners.reorder')), column: 'position' });
+```
+
+- RowReorder is only for dragging, and needs DataTables 3.1. Without it the arrow keys still move the row whose handle has the keyboard.
+- **Rows can be moved only while the list is sorted by the position alone.** With a filter or a search on, a row moves among the rows in
+  view, and the others keep their place. `reorderable()` refuses a query with an order of its own, such as `latest()`.
+- The page sends which row comes where, and the server gives out the positions. It locks all rows of the query first, so when two admins
+  move rows at once, the second reads that the list has changed. Nobody's move is undone without a word.
+- **The query says which rows have one order together**, such as `$product->variants()->getQuery()`. It must be a plain query, as for
+  `runBulk`, of at most 5,000 rows, and a page may show 500.
+- When positions are empty or used twice, all rows of the query get a new one. So a new column can start with 0 everywhere, but it can
+  have no unique index.
+- Model events do not run and `updated_at` stays. `runReorder` also **returns** a refusal, with status 422: look at the status before you
+  write that the order was changed.
+- Rows cannot be dragged to another page: show more rows on a page.
+- `runReorder` checks no rights: put the route behind your admin's sign-in, and check there who may change the order.
+- The column must be able to hold the number of rows: an `unsignedTinyInteger` ends at 255.
+
 ## Exports
 
 An export hands the browser every filtered row at once, past Yajra's `max_length`. So the server refuses it until you
@@ -499,7 +643,9 @@ The words come from Laravel's `__()`. Add them to `lang/*.json`: Reset, All, Per
 Last month, Chosen dates, From, To, More filters, From must not be more than To., Yes, No, `:count chosen`, `Select this row`, and the words and sentences in `resources/views/components/dates.blade.php` and `texts.blade.php`.
 `runBulk` answers with: `Choose at least one row.`, `Choose at most :count rows.`, `This action is not available.`,
 `Some of the rows are not there any more. Refresh the list and try again.`, `This row cannot be changed`, `And :count more.`,
-`Nothing was changed.` and `Rows changed: :count`.
+`Nothing was changed.` and `Rows changed: :count`. `runReorder` answers with: `The list has changed. It was loaded again.`,
+`The order was saved.`, `Show at most :count rows on a page to change the order.` and
+`This list has more than :count rows. That is too long to change its order here.` The filter bar also has `Saved`.
 
 ## Limits
 
@@ -534,11 +680,13 @@ $skipped = $this->assertAdminTablesAnswer(); // loads, searches and sorts every 
 ```bash
 composer install
 composer test
-node --test tests/admin-tables.test.mjs
+npm install
+npm test
 ```
 
 For MySQL, see the note in `tests/TestCase.php`; give it an empty database, because it drops its own tables first. The Node
-tests cover the cells, columns and dates of the page script. The rest of that script needs a browser, so try it in an app.
+tests run parts of the page script, and the filter bar and the order of rows in a pretend browser. Dragging, the header that stays and
+the files need a real one, so try them in an app.
 
 Moving an app that already has its own table code: [MIGRATION.md](MIGRATION.md). What changed: [CHANGELOG.md](CHANGELOG.md).
 

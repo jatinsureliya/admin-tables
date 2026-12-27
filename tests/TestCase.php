@@ -14,7 +14,7 @@ use Yajra\DataTables\Utilities\Request as DataTablesRequest;
 
 /**
  * A bare Laravel app with members and payments, on SQLite in memory. To run on MySQL, make an EMPTY database first: the
- * tables members, payments, people and friends in it are dropped. In PowerShell:
+ * tables members, payments, people, friends, banners and requests in it are dropped. In PowerShell:
  *
  * $env:TABLES_DB='mysql'; $env:TABLES_DB_DATABASE='admin_tables_test'; vendor/bin/phpunit
  */

@@ -131,6 +131,27 @@ trait ReadyColumns
         });
     }
 
+    /**
+     * A handle for each row, for adminTables.reorder(). The page needs { data: 'reorder' } and opens sorted by the position.
+     * The query must have no order of its own: the page cannot see it, and would save the wrong order.
+     */
+    public function reorderable(): static
+    {
+        if ($this->query->getQuery()->orders) {
+            throw new LogicException('reorderable() needs a query without an order, such as latest(). The page sorts by the position.');
+        }
+
+        return $this->addColumn('reorder', function ($record) {
+            $key = (string) $record->getKey();
+            if ($key === '') {
+                throw new LogicException('reorderable() needs the key of each row: add it to the select of the query.');
+            }
+
+            // Without touch-action a finger would scroll the page.
+            return new HtmlString('<button type="button" class="btn btn-sm btn-link link-secondary text-decoration-none py-0 px-1" style="touch-action: none" data-reorder-row="'.e($key).'" aria-label="'.e(__('Move this row')).'"><span aria-hidden="true">&#8942;&#8942;</span></button>');
+        });
+    }
+
     /** @param  string|array<int, string>  $columns */
     private function each(string|array $columns, ?string $as, Closure $show): static
     {

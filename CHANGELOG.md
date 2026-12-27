@@ -2,6 +2,26 @@
 
 Until 1.0.0, a new minor version (0.2 to 0.3) may change how something works. This file says what to do then.
 
+## 0.8.0 - unreleased
+
+Pages written for 0.7 work without a change. One thing to check: if a controller that uses `FiltersTables` has its own
+`searchOptions()`, or your app added its own `reorderable` or `tabs` to the table, rename it. The same goes for methods
+named `plainRows`, `idsIn`, `sameRows`, `saveOrder` or `reorderAnswer` in a controller that uses `ReordersRows` or `RunsBulkActions`.
+
+New:
+
+- Rows in an order of their own: `->reorderable()`, `adminTables.reorder()` and the trait `ReordersRows`. By dragging, for which an app
+  installs `datatables.net-rowreorder-bs5`, or with the arrow keys. Two admins at once cannot undo each other's move without a word.
+- `<x-admin-tables::select :search="route(...)">` with `searchOptions()`: a drop-down that searches on the server.
+- `<x-admin-tables::tabs>` with `->tabs()`: a list of the model as tabs, each with its number of rows.
+- `<x-admin-tables::filters :saved="auth()->id()">`: filters that an admin saves under a name, in the browser.
+- `installAdminTables($, { stickyHeader: '50px' })`: a header that stays in view.
+- `php artisan make:admin-table Banner`: the controller and the page of a list, from the columns of a table. Its stubs can be published
+  with the tag `admin-tables-stubs`.
+- New words for `lang/*.json`: No matches, Type more to find others, Move this row, Sort by this column to change the order: :name, Saved,
+  Save, Save these filters, Name, Nothing is saved yet., Remove :name, At most :count can be saved. Remove one first., This browser could
+  not save it., and the answers of `runReorder` (see Languages in the README).
+
 ## 0.7.0 - 2026-12-26
 
 Pages written for 0.6 work without a change, except these:

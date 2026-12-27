@@ -1,0 +1,23 @@
+{{-- Put this inside your admin layout. For the pages made after this one, publish the stubs and add the layout there. --}}
+<x-admin-tables::filters>{{ filters }}
+</x-admin-tables::filters>
+
+<table id="tblList" class="table table-bordered table-hover w-100">
+    <thead>
+        <tr>{{ headings }}
+        </tr>
+    </thead>
+</table>
+
+<script type="module">
+    $('#tblList').DataTable({
+        serverSide: true,
+        processing: true,
+        ajax: "{{ route('{{ dataRoute }}') }}",
+        columns: [{{ columns }}
+        ],
+        order: [[0, 'desc']],
+        layout: { topStart: ['pageLength', 'buttons'] },
+        buttons: adminTables.buttons(@js({{ title }}){{ buttonOptions }}),
+    });
+</script>

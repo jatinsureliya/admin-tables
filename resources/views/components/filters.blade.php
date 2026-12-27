@@ -7,8 +7,11 @@
 
     Filters in the "more" slot fold away behind a button that says how many of them are on. Such a bar also shows a label
     for each filter that is on.
+
+    With `saved` an admin can save the filters under a name, in this browser: :saved="auth('admin')->id()". The value keeps two
+    admins on one computer apart. When it is empty, there is no such button.
 --}}
-@props(['table' => '#tblList', 'remember' => true])
+@props(['table' => '#tblList', 'remember' => true, 'saved' => null])
 
 <div
     {{ $attributes->class(['admin-table-filters d-flex flex-wrap align-items-center gap-2 mb-3']) }}
@@ -24,6 +27,14 @@
         </button>
     @endif
     <button type="button" class="btn btn-sm btn-secondary" data-filters-reset>{{ __('Reset') }}</button>
+    @if (! blank($saved) && $saved !== false)
+        @php($word = is_string($word = __('Saved')) ? $word : 'Saved')
+        {{-- One list is one route and one table: a route with a member's id in it is one list, not one for each member. --}}
+        <div class="dropdown" data-filters-saved="{{ $saved }}.{{ request()->route()?->getName() ?? request()->path() }}.{{ $table }}">
+            <button type="button" class="btn btn-sm btn-outline-secondary dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false">{{ $word }}</button>
+            <div class="dropdown-menu" style="max-width: 20rem; max-height: 24rem; overflow-y: auto" data-saved-menu></div>
+        </div>
+    @endif
     @isset($actions)
         <div class="ms-auto">{{ $actions }}</div>
     @endisset

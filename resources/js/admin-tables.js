@@ -11,6 +11,7 @@
  *   $('#tblList').DataTable({ ajax: url, columns, buttons: adminTables.buttons('Members') });
  *   adminTables.rowAction(table, { url, confirm: 'Approve this?' });
  *   adminTables.bulkActions(table, { url, actions: [{ name: 'approve', label: 'Approve', confirm: 'Approve :count rows?' }] });
+ *   adminTables.reorder(table, { url, column: 'position' });
  *
  * It uses DataTables' public API only: its internals change between versions.
  */
@@ -50,6 +51,19 @@ const text = (key) =>
         upTo: 'up to :to',
         fromTo: ':from to :to',
         removeFilter: 'Remove the filter :name',
+        all: 'All',
+        loading: 'Loading...',
+        noMatches: 'No matches',
+        typeMore: 'Type more to find others',
+        moveRow: 'Move this row',
+        sortToMove: 'Sort by this column to change the order: :name',
+        saveFilters: 'Save these filters',
+        filterName: 'Name',
+        save: 'Save',
+        nothingSaved: 'Nothing is saved yet.',
+        removeSaved: 'Remove :name',
+        tooManySaved: 'At most :count can be saved. Remove one first.',
+        notSaved: 'This browser could not save it.',
     }[key];
 
 /** jquery-confirm reads titles and content as HTML, and messages can hold names people typed. */
@@ -78,20 +92,30 @@ export const openingValue = (input) => {
 };
 
 const setValue = (input, value) => {
-    if (!input.multiple) {
-        input.value = value;
+    if (input.multiple) {
+        for (const option of input.options) option.selected = value.includes(option.value);
+        showChoices(input);
         return;
     }
-    for (const option of input.options) option.selected = value.includes(option.value);
-    showChoices(input);
+    // A drop-down that searches on the server only knows the choices it has shown so far.
+    if (takesAnyValue(input) && !hasOption(input, value)) input.add(new Option(`#${value}`, value));
+    input.value = value;
+    if (takesAnyValue(input)) showFound(input);
+    showTabs(input);
 };
+
+const takesAnyValue = (input) => input.dataset?.anyValue !== undefined;
+const hasOption = (input, value) => [...input.options].some((option) => option.value === value);
+
+/** Whether a filter can have this value. A drop-down that searches takes any, but "nothing" only when it can be chosen. */
+const isKnown = (input, value) => input.tagName !== 'SELECT' || (takesAnyValue(input) && value !== '') || hasOption(input, value);
 
 const sameValue = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 /** What the page address holds for a filter, or null when it says nothing the filter knows. "?status=" is: nothing chosen. */
 export const valueInAddress = (address, name, input) => {
     if (!address.has(name)) return null;
-    const known = (value) => input.tagName !== 'SELECT' || [...input.options].some((option) => option.value === value);
+    const known = (value) => isKnown(input, value);
     if (!input.multiple) return known(address.get(name)) ? address.get(name) : null;
     const asked = address.getAll(name).filter((value) => value !== '');
     const chosen = asked.filter(known);
@@ -295,6 +319,183 @@ const listenToChoices = () => {
         });
 };
 
+/* A drop-down that searches on the server: the hidden <select> is the filter, and holds the choices seen so far. */
+
+const searchIn = (element) => element.closest('[data-table-search]');
+const foundInput = (box) => box.querySelector('[data-table-filter]');
+const searchBox = (box) => box.querySelector('[role=combobox]');
+const isOpen = (box) => searchBox(box).getAttribute('aria-expanded') === 'true';
+
+/** The number of the last question of each box: an answer to an older one comes too late. */
+const asking = new WeakMap();
+const waiting = new WeakMap();
+
+const askChoices = (box, data) => $.ajax({ url: box.getAttribute('data-table-search'), data, dataType: 'json' });
+
+/** Shows the choice in the text box. A value that came from an address has no name yet: that is asked for once. */
+const showFound = (input) => {
+    const box = searchIn(input);
+    const option = [...input.options].find((one) => one.value === input.value);
+    searchBox(box).value = input.value === '' || !option ? '' : option.text;
+    if (!option || option.value === '' || option.text !== `#${option.value}` || option.dataset.asked) return;
+    option.dataset.asked = '1';
+    askChoices(box, { id: option.value }).done((answer) => {
+        const found = answer?.options?.[0];
+        if (!found) return;
+        option.text = found.text;
+        if (input.value !== option.value) return;
+        if (!isOpen(box)) searchBox(box).value = found.text;
+        // The label was written when the list was asked for, before the name was here.
+        const bar = input.closest('.admin-table-filters');
+        if (sentValues.has(bar)) showLabels(bar, sentValues.get(bar));
+    });
+};
+
+const showActive = (box, option) => {
+    $(box).find('[role=option]').removeClass('active').attr('aria-selected', 'false');
+    if (!option) return void $(searchBox(box)).removeAttr('aria-activedescendant');
+    $(option).addClass('active').attr('aria-selected', 'true');
+    $(searchBox(box)).attr('aria-activedescendant', option.id);
+    option.scrollIntoView?.({ block: 'nearest' });
+};
+
+const closeChoices = (box) => {
+    clearTimeout(waiting.get(box));
+    asking.set(box, (asking.get(box) || 0) + 1);
+    $(box).find('[data-search-menu]').removeClass('show');
+    $(searchBox(box)).attr('aria-expanded', 'false');
+    showActive(box, null);
+};
+
+const openChoices = (box, asked) => {
+    const turn = (asking.get(box) || 0) + 1;
+    asking.set(box, turn);
+    const menu = $(box).find('[data-search-menu]').addClass('show');
+    const [list, note] = [menu.find('[role=listbox]'), menu.find('[role=status]')];
+    if (!list.children().length) note.text(text('loading'));
+    $(searchBox(box)).attr('aria-expanded', 'true');
+
+    askChoices(box, { search: asked })
+        .done((answer) => {
+            if (asking.get(box) !== turn) return;
+            const found = Array.isArray(answer?.options) ? answer.options : [];
+            const choices = asked === '' && box.hasAttribute('data-all') ? [{ id: '', text: text('all') }, ...found] : found;
+            list.empty().append(
+                choices.map(({ id, text: name }, i) =>
+                    $('<li class="dropdown-item text-truncate" role="option" aria-selected="false"></li>')
+                        .attr({ id: `${list[0].id}_${i}`, 'data-value': id })
+                        .text(name),
+                ),
+            );
+            note.text(answer?.more ? text('typeMore') : found.length ? '' : text('noMatches'));
+            showActive(box, asked === '' ? null : list.children()[0]);
+        })
+        .fail(() => {
+            if (asking.get(box) !== turn) return;
+            list.empty();
+            note.text(text('failed'));
+        });
+};
+
+const choose = (box, value, name) => {
+    const input = foundInput(box);
+    const changed = input.value !== value;
+    closeChoices(box);
+    // With :all="false" there is always a choice.
+    if (value === '' && !hasOption(input, '')) return showFound(input);
+    const option = [...input.options].find((one) => one.value === value);
+    if (!option) input.add(new Option(name, value));
+    else if (value !== '') option.text = name;
+    setValue(input, value);
+    if (changed) applyFilters(input.closest('.admin-table-filters'));
+};
+
+const listenToSearches = () => {
+    const boxes = '.admin-table-filters [data-table-search]';
+    $(document)
+        .on('click', `${boxes} [role=combobox]`, function () {
+            const box = searchIn(this);
+            if (isOpen(box)) return;
+            this.select();
+            openChoices(box, '');
+        })
+        .on('input', `${boxes} [role=combobox]`, function () {
+            const box = searchIn(this);
+            clearTimeout(waiting.get(box));
+            // Enter must not take a choice of the text before.
+            asking.set(box, (asking.get(box) || 0) + 1);
+            showActive(box, null);
+            waiting.set(box, setTimeout(() => openChoices(box, this.value.trim()), 300));
+        })
+        .on('keydown', `${boxes} [role=combobox]`, function (event) {
+            const box = searchIn(this);
+            const options = $(box).find('[role=option]').toArray();
+            const at = options.findIndex((option) => option.classList.contains('active'));
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                event.preventDefault();
+                if (!isOpen(box)) openChoices(box, '');
+                else if (options.length) showActive(box, options[event.key === 'ArrowDown' ? (at + 1) % options.length : (at <= 0 ? options.length : at) - 1]);
+            } else if (event.key === 'Enter') {
+                event.preventDefault();
+                if (isOpen(box) && at >= 0) choose(box, options[at].getAttribute('data-value'), options[at].textContent);
+                else if (this.value.trim() === '') choose(box, '', '');
+            } else if (event.key === 'Escape') {
+                closeChoices(box);
+                showFound(foundInput(box));
+            }
+        })
+        .on('focusout', `${boxes} [role=combobox]`, function () {
+            const box = searchIn(this);
+            // Emptied and left: no choice. Any other text that was not chosen goes back to the choice there was.
+            if (this.value.trim() === '' && foundInput(box).value !== '') return choose(box, '', '');
+            closeChoices(box);
+            showFound(foundInput(box));
+        })
+        // The text box keeps the keyboard, or it would close the menu before the click.
+        .on('mousedown', `${boxes} [data-search-menu]`, (event) => event.preventDefault())
+        .on('click', `${boxes} [role=option]`, function () {
+            choose(searchIn(this), this.getAttribute('data-value'), this.textContent);
+        });
+};
+
+/* Tabs: the hidden <select> is the filter, the buttons show and change it. */
+
+const showTabs = (input) =>
+    $(input)
+        .closest('[data-table-tabs]')
+        .find('[data-tab]')
+        .each(function () {
+            const open = this.getAttribute('data-tab') === input.value;
+            $(this).toggleClass('active', open).attr('aria-pressed', String(open));
+        });
+
+const listenToTabs = () => {
+    $(document)
+        .on('click', '.admin-table-filters [data-table-tabs] [data-tab]', function () {
+            const input = this.closest('[data-table-tabs]').querySelector('[data-table-filter]');
+            if (input.value === this.getAttribute('data-tab')) return;
+            setValue(input, this.getAttribute('data-tab'));
+            applyFilters(input.closest('.admin-table-filters'));
+        })
+        .on('draw.dt', (event, settings) => {
+            const counts = new $.fn.dataTable.Api(settings).ajax.json()?.tabs;
+            if (!counts) return;
+            barsOf(event.target)
+                .find('[data-table-tabs]')
+                .each(function () {
+                    const own = counts[nameOf(this.querySelector('[data-table-filter]'))];
+                    if (!own) return;
+                    $(this)
+                        .find('[data-tab]')
+                        .each(function () {
+                            $(this)
+                                .find('[data-tab-count]')
+                                .text(Number(own[this.getAttribute('data-tab')] ?? 0).toLocaleString('en'));
+                        });
+                });
+        });
+};
+
 /* The label of each filter that is on, and the number on the "More filters" button. */
 
 /** "10 to 50", "from 10" or "up to 50". */
@@ -320,6 +521,8 @@ const filtersOn = (bar, values) => {
     const ranges = rangesOf(bar).filter((range) => !range.alone);
     const found = [];
     inputsOf(bar).each(function () {
+        // The open tab is always in view.
+        if (this.closest('[data-table-tabs]')) return;
         const range = ranges.find(({ from, to }) => from === this || to === this);
         if (!range) {
             const value = values[nameOf(this)];
@@ -386,8 +589,24 @@ const showLabels = (bar, values) => {
     shown.forEach((label, at) => place[0].children[at] !== label && place[0].insertBefore(label, place[0].children[at] ?? null));
 };
 
+/** What each bar last asked its list for. */
+const sentValues = new WeakMap();
+
 /** Each range's wait after a typed date, by its first box. */
 const typing = new WeakMap();
+
+/** Every filter as the page opens, and no search. */
+const setBack = (bar) => {
+    inputsOf(bar).each(function () {
+        setValue(this, openingValue(this));
+    });
+    for (const range of rangesOf(bar)) {
+        clearTimeout(typing.get(range.from || range.to));
+        showPeriod(range);
+    }
+    const table = $($(bar).attr('data-table'));
+    if (table.length && $.fn.dataTable.isDataTable(table)) table.DataTable().search('');
+};
 
 const listenToFilters = () => {
     $(document)
@@ -395,6 +614,7 @@ const listenToFilters = () => {
             barsOf(event.target).each(function () {
                 const values = valuesOf(this);
                 Object.assign(data, values);
+                sentValues.set(this, values);
                 showLabels(this, values);
                 if (remembers(this)) writeAddress(this, values);
             });
@@ -425,21 +645,176 @@ const listenToFilters = () => {
         })
         .on('click', '.admin-table-filters [data-filters-reset]', function () {
             const bar = this.closest('.admin-table-filters');
-            inputsOf(bar).each(function () {
-                setValue(this, openingValue(this));
-            });
-            for (const range of rangesOf(bar)) {
-                clearTimeout(typing.get(range.from || range.to));
-                showPeriod(range);
-            }
-            const table = $($(bar).attr('data-table'));
-            if (table.length && $.fn.dataTable.isDataTable(table)) table.DataTable().search('');
+            setBack(bar);
             applyFilters(bar);
         });
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', readAddress);
     else readAddress();
 };
+
+/* ── saved filters ───────────────────────────────────────────────────────── */
+
+const mostSaved = 20;
+
+/** What the browser holds, without what is not ours: anything can be in there. */
+export const readSaved = (stored) => {
+    let list;
+    try {
+        list = JSON.parse(stored);
+    } catch {
+        return [];
+    }
+    const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+    return (Array.isArray(list) ? list : []).filter((one) => isObject(one) && typeof one.name === 'string' && one.name !== '' && isObject(one.values) && isObject(one.periods)).slice(0, mostSaved);
+};
+
+/** Puts one with a new name last, and one with a known name in the place of the old one. Null when there is no room. */
+export const withSaved = (list, saved) => {
+    if (list.some(({ name }) => name === saved.name)) return list.map((one) => (one.name === saved.name ? saved : one));
+    return list.length < mostSaved ? [...list, saved] : null;
+};
+
+const savedKey = (bar) => `adminTables.saved.${$(bar).find('[data-filters-saved]').attr('data-filters-saved')}`;
+
+// A browser can refuse its storage altogether: then reading it is an error too.
+const savedIn = (bar) => {
+    try {
+        return readSaved(window.localStorage.getItem(savedKey(bar)));
+    } catch {
+        return [];
+    }
+};
+const keepSaved = (bar, list) => {
+    try {
+        window.localStorage.setItem(savedKey(bar), JSON.stringify(list));
+        return true;
+    } catch {
+        message('red', text('error'), text('notSaved'));
+        return false;
+    }
+};
+
+const periodsOf = (range) => inRange(range, '[data-filter-period]').first();
+const namedPeriods = (range) => periodsOf(range).find('option[data-period]').toArray();
+
+const showSaved = (bar) => {
+    const list = savedIn(bar);
+    const menu = $(bar).find('[data-saved-menu]').empty();
+    if (!list.length) menu.append($('<div class="px-3 py-1 small text-body-secondary"></div>').text(text('nothingSaved')));
+    for (const saved of list) {
+        $('<div class="d-flex align-items-center pe-2"></div>')
+            .append(
+                $('<button type="button" class="dropdown-item text-truncate"></button>').text(saved.name).on('click', () => openSaved(bar, saved)),
+                $('<button type="button" class="btn-close flex-shrink-0" style="font-size: .6em"></button>')
+                    .attr('aria-label', text('removeSaved').replace(':name', () => saved.name))
+                    .on('click', () => keepSaved(bar, savedIn(bar).filter(({ name }) => name !== saved.name))),
+            )
+            .appendTo(menu);
+    }
+    menu.append('<hr class="dropdown-divider">', $('<button type="button" class="dropdown-item"></button>').text(`${text('saveFilters')}...`).on('click', () => askToSave(bar)));
+};
+
+/** Sets every filter back, and then what was saved. What the page no longer has is left out. */
+const openSaved = (bar, { values, periods }) => {
+    setBack(bar);
+    inputsOf(bar).each(function () {
+        // A hidden box belongs to the page, such as the member it is about.
+        if (this.type === 'hidden') return;
+        const value = Object.hasOwn(values, nameOf(this)) ? values[nameOf(this)] : undefined;
+        if (this.multiple) {
+            const chosen = Array.isArray(value) ? value.filter((one) => hasOption(this, one)) : [];
+            if (Array.isArray(value) && (chosen.length || !value.length)) setValue(this, chosen);
+        } else if (typeof value === 'string' && isKnown(this, value)) setValue(this, value);
+    });
+    for (const range of rangesOf(bar)) {
+        showPeriod(range);
+        const period = namedPeriods(range).find((option) => option.dataset.period === periods[range.name]);
+        if (!period) continue;
+        if (range.from) range.from.value = period.dataset.from;
+        if (range.to) range.to.value = period.dataset.to;
+        periodsOf(range).val(period.value);
+        if (range.part.hasAttribute('data-compact')) boxesOf(range).addClass('d-none');
+    }
+    applyFilters(bar);
+};
+
+/**
+ * Asks for a name. Dates that are a period are kept as that period, so "This month" is next month's then. On the first of a month
+ * that is also "Today", so the box shows which one it will be.
+ */
+const askToSave = (bar) => {
+    const content = $('<div></div>').append($('<input type="text" class="form-control" maxlength="50" data-saved-name>').attr({ placeholder: text('filterName'), 'aria-label': text('filterName') }));
+    const dated = rangesOf(bar).filter((range) => {
+        const { date_from: from, date_to: to } = pairOf(range);
+        const same = range.kind === 'date' && (from || to) ? namedPeriods(range).filter((option) => option.dataset.from === from && option.dataset.to === to) : [];
+        if (!same.length) return false;
+        const shown = periodsOf(range).val();
+        const choices = [...same.map((option) => ({ value: option.dataset.period, name: option.text, chosen: option.value === shown })), { value: '', name: rangeText(from, to, { from: text('from'), upTo: text('upTo'), fromTo: text('fromTo') }), chosen: false }];
+        if (!choices.some(({ chosen }) => chosen)) choices.at(shown === 'custom' ? -1 : 0).chosen = true;
+        const name = range.part.getAttribute('data-filter-label') || range.name;
+        $('<label class="d-block mt-2"></label>')
+            .text(name)
+            .append(
+                $('<select class="form-select form-select-sm"></select>')
+                    .attr('data-saved-period', range.name)
+                    // An attribute: the box is made from the HTML text.
+                    .append(choices.map(({ value, name: label, chosen }) => $('<option></option>').attr({ value, selected: chosen }).text(label))),
+            )
+            .appendTo(content);
+        return true;
+    });
+    content.append('<div class="text-danger small mt-1" role="alert" data-saved-note></div>');
+
+    // As they are now: the page behind the box could change.
+    const values = Object.fromEntries(inputsOf(bar).not('[type=hidden]').toArray().map((input) => [nameOf(input), valueOf(input)]));
+
+    $.confirm({
+        title: escapeHtml(text('saveFilters')),
+        content: content.html(),
+        onContentReady() {
+            // jquery-confirm itself does nothing on Enter in a text box.
+            this.$content
+                .find('[data-saved-name]')
+                .on('keydown', (event) => {
+                    // No arrow without braces here: its false would stop every other key.
+                    if (event.key === 'Enter') this.$$save.trigger('click');
+                })
+                .trigger('focus');
+        },
+        buttons: {
+            save: {
+                text: escapeHtml(text('save')),
+                btnClass: 'btn-primary',
+                action() {
+                    const name = this.$content.find('[data-saved-name]').val().trim();
+                    const say = (words) => {
+                        this.$content.find('[data-saved-note]').text(words);
+                        return false;
+                    };
+                    if (name === '') return say(text('required'));
+                    const saved = { name, values: { ...values }, periods: {} };
+                    for (const range of dated) {
+                        const period = this.$content.find('[data-saved-period]').filter((i, select) => select.getAttribute('data-saved-period') === range.name).val();
+                        if (!period) continue;
+                        saved.periods[range.name] = period;
+                        for (const input of [range.from, range.to]) if (input) delete saved.values[nameOf(input)];
+                    }
+                    const list = withSaved(savedIn(bar), saved);
+                    if (!list) return say(text('tooManySaved').replace(':count', mostSaved));
+                    keepSaved(bar, list);
+                },
+            },
+            cancel: { text: escapeHtml(text('cancel')) },
+        },
+    });
+};
+
+const listenToSaved = () =>
+    document.addEventListener('show.bs.dropdown', ({ target }) => {
+        const place = target.closest?.('[data-filters-saved]');
+        if (place) showSaved(place.closest('.admin-table-filters'));
+    });
 
 /* ── totals ──────────────────────────────────────────────────────────────── */
 
@@ -565,8 +940,8 @@ const request = (dt, extra, dataType) => {
     });
 };
 
-/** The column of tick boxes, marked in the page: <th data-table-select>. */
-const isTickColumn = (dt, i) => dt.column(i).header().hasAttribute('data-table-select');
+/** The column of tick boxes, marked in the page: <th data-table-select>. Or that of the handles, marked by reorder(). */
+const isToolColumn = (dt, i) => ['data-table-select', 'data-table-reorder'].some((mark) => dt.column(i).header().hasAttribute(mark));
 
 /** Left out: columns with class="no-export" on their <th>, hidden columns, the tick boxes and the action column.
  * class="export" keeps a hidden column, or an action column that holds data and not buttons, as in an audit log. */
@@ -578,7 +953,7 @@ export const exportColumns = (dt) =>
         .filter((i) => {
             const { classList } = dt.column(i).header();
             const shown = dt.column(i).visible() && dt.column(i).dataSrc() !== 'action';
-            return !classList.contains('no-export') && !isTickColumn(dt, i) && (shown || classList.contains('export'));
+            return !classList.contains('no-export') && !isToolColumn(dt, i) && (shown || classList.contains('export'));
         });
 
 const heading = (dt, i) => cellText(dt.column(i).header().innerHTML);
@@ -836,7 +1211,7 @@ export const choosableColumns = (dt) =>
         .columns()
         .indexes()
         .toArray()
-        .filter((i) => !dt.column(i).header().classList.contains('always') && !isTickColumn(dt, i) && dt.column(i).dataSrc() !== 'action');
+        .filter((i) => !dt.column(i).header().classList.contains('always') && !isToolColumn(dt, i) && dt.column(i).dataSrc() !== 'action');
 
 const columnsButton = () => ({
     extend: 'collection',
@@ -881,6 +1256,16 @@ export const outcomeOf = ({ status, responseText }) => {
 };
 
 const firstErrors = (errors) => Object.values(errors || {}).flat().join(' ');
+
+/** Says how a request without a good answer ended, and returns it. */
+const sayFailure = (xhr) => {
+    const answer = xhr.responseJSON || {};
+    const outcome = outcomeOf(xhr);
+    // 422 is a refusal with a reason, such as "already paid". Other failures can hold technical text.
+    if (outcome === 'unsure') message('orange', text('unsure'), text('actionUnsure'));
+    else if (outcome === 'failed') message('red', text('error'), xhr.status === 422 ? firstErrors(answer.errors) || answer.message : text('actionFailed'));
+    return outcome;
+};
 
 /** The actions that are being asked or sent, so a double click cannot send one twice. */
 const acting = new Set();
@@ -928,12 +1313,8 @@ const rowAction = (table, { url, data = {}, confirm, ask = null, type = 'POST', 
                 table.ajax.reload(null, false);
             })
             .fail((xhr) => {
-                const answer = xhr.responseJSON || {};
-                const outcome = outcomeOf(xhr);
-                // 422 is a refusal with a reason, such as "already paid". Other failures can hold technical text.
+                const outcome = sayFailure(xhr);
                 if (outcome === 'success') message('green', text('success'), '');
-                else if (outcome === 'unsure') message('orange', text('unsure'), text('actionUnsure'));
-                else message('red', text('error'), xhr.status === 422 ? firstErrors(answer.errors) || answer.message : text('actionFailed'));
                 done(outcome);
                 table.ajax.reload(null, false);
             });
@@ -1037,6 +1418,152 @@ const bulkActions = (table, { url, actions }) => {
     show();
 };
 
+/* ── order of the rows ───────────────────────────────────────────────────── */
+
+/** Why rows cannot be moved now, or null. They only can when the list is sorted by their position, and by nothing else. */
+export const orderAllows = (order, column) => {
+    const sorts = plainOrder(order);
+    return sorts.length === 1 && sorts[0][0] === column && ['asc', 'desc'].includes(sorts[0][1]);
+};
+
+/** The list with one row a place up (-1) or down (1). Null at the end. */
+export const movedBy = (ids, id, step) => {
+    const at = ids.indexOf(id);
+    if (at < 0 || at + step < 0 || at + step >= ids.length) return null;
+    const moved = [...ids];
+    [moved[at], moved[at + step]] = [moved[at + step], moved[at]];
+    return moved;
+};
+
+/**
+ * Rows that are dragged by their handle, or moved with the arrow keys. The handles come from ->reorderable() in the controller, in the
+ * column { data: 'reorder' }, and runReorder() on the server saves the order. `column` is the data of the column with the position.
+ *
+ *   adminTables.reorder(table, { url, column: 'position' });
+ *
+ * Dragging needs datatables.net-rowreorder-bs5 in the app. The arrow keys work without it.
+ */
+const reorder = (table, { url, column = 'position' }) => {
+    const sources = table.columns().dataSrc().toArray();
+    const [sorted, own] = [sources.indexOf(column), sources.indexOf('reorder')];
+    if (sorted < 0 || own < 0) throw new Error(`reorder() needs the columns { data: 'reorder' } and { data: '${column}' }.`);
+    table.column(own).header().setAttribute('data-table-reorder', '');
+
+    const { RowReorder } = $.fn.dataTable;
+    if (RowReorder) new RowReorder(table, { selector: '[data-reorder-row]', update: false, snapX: true });
+    else console.error('adminTables.reorder() cannot drag rows without datatables.net-rowreorder-bs5. The arrow keys work.');
+
+    const body = $(table.table().body());
+    const idOf = (element) => element.getAttribute('data-reorder-row');
+    // On a narrow screen, Responsive can show a copy of the handle in the row under it.
+    const handles = () => body.find('> tr:not(.child) [data-reorder-row]').toArray();
+    const allowed = () => orderAllows(table.order(), sorted);
+    const said = $('<div class="visually-hidden" role="status"></div>').appendTo(table.table().container());
+    let saving = false;
+    let focused = null;
+
+    const show = () => {
+        const can = allowed();
+        if (RowReorder) table.rowReorder.enable(can && !saving);
+        const name = can ? text('moveRow') : text('sortToMove').replace(':name', () => heading(table, sorted));
+        $(handles()).attr({ 'aria-disabled': String(!can), title: name }).css({ opacity: can ? '' : 0.35, cursor: can ? 'move' : 'not-allowed' });
+    };
+
+    const save = (before, after) => {
+        saving = true;
+        show();
+        const load = () => table.ajax.reload(null, false);
+        $.ajax({
+            url,
+            type: 'POST',
+            dataType: 'json',
+            // As text: PHP cuts a form off after 1,000 fields.
+            data: { before: JSON.stringify(before), after: JSON.stringify(after), direction: plainOrder(table.order())[0][1] },
+            headers: { 'X-CSRF-TOKEN': $('meta[name=csrf-token]').attr('content') },
+        })
+            .done((answer) => {
+                if (succeeded(answer || {})) said.text(answer?.message || '');
+                else {
+                    message('red', text('error'), answer.message || text('actionFailed'));
+                    focused = null;
+                }
+            })
+            .fail((xhr) => {
+                // The box needs the keyboard now.
+                if (sayFailure(xhr) !== 'success') focused = null;
+            })
+            .always(() => {
+                saving = 'loading';
+                load();
+            });
+    };
+
+    // An open row under a moving one would stay behind.
+    table.on('pre-row-reorder', () => table.rows().every(function () {
+        if (this.child.isShown()) this.child.hide();
+    }));
+    table.on('row-reorder', (event, changes) => {
+        // It also comes when the row is dropped where it was.
+        if (!changes.length) return;
+        const before = table.rows({ page: 'current' }).nodes().toArray().map((row) => idOf(row.querySelector('[data-reorder-row]')));
+        save(before, handles().map(idOf));
+    });
+    body.on('keydown', '[data-reorder-row]', function (event) {
+        const step = { ArrowUp: -1, ArrowDown: 1 }[event.key];
+        if (!step) return;
+        event.preventDefault();
+        if (!allowed()) return void message('orange', text('moveRow'), this.title);
+        const before = handles().map(idOf);
+        const after = movedBy(before, idOf(this), step);
+        if (saving || !after) return;
+        focused = idOf(this);
+        save(before, after);
+    }).on('click', '[data-reorder-row]', function () {
+        if (!allowed()) message('orange', text('moveRow'), this.title);
+    });
+    table.on('draw', () => {
+        // While the order is being sent, a draw still shows the old rows.
+        if (saving === 'loading') saving = false;
+        show();
+        if (saving || focused === null) return;
+        // Not when someone went on to another box in the meantime.
+        const { activeElement } = document;
+        if (!activeElement || activeElement === document.body) handles().find((handle) => idOf(handle) === focused)?.focus();
+        focused = null;
+    });
+    show();
+};
+
+/* ── header that stays in view ───────────────────────────────────────────── */
+
+/** The height of what stays above the header, or null when the header does not stay. */
+export const stickyTop = (own, all) => {
+    const value = own ?? all;
+    if (value === undefined || value === null || value === false) return null;
+    return value === true ? '0px' : typeof value === 'number' ? `${value}px` : value;
+};
+
+const listenToHeaders = (all) => {
+    $(document).on('init.dt', (event, settings) => {
+        const dt = new $.fn.dataTable.Api(settings);
+        const options = dt.init();
+        const top = stickyTop(options.stickyHeader, all);
+        const table = dt.table().node();
+        // With scrollX and scrollY, DataTables has a table of its own for the header. An export's table is not in the page.
+        if (top === null || options.scrollX || options.scrollY || !table.isConnected) return;
+
+        // On the whole head: with two rows of headings, their cells would lie over each other.
+        Object.assign(dt.table().header().style, { position: 'sticky', top, zIndex: 5, backgroundColor: 'var(--bs-body-bg)' });
+
+        for (let around = table.parentElement; around && around !== document.body; around = around.parentElement) {
+            const { overflowX, overflowY } = getComputedStyle(around);
+            if ([overflowX, overflowY].some((value) => ['auto', 'scroll', 'hidden'].includes(value))) {
+                return console.warn('stickyHeader: the header of this list does not stay in view, because this element around it has `overflow`:', around);
+            }
+        }
+    });
+};
+
 /* ── settings ────────────────────────────────────────────────────────────── */
 
 /** How our admin tables look and behave. */
@@ -1083,8 +1610,11 @@ export const settingsWith = (own, words = {}) => {
  * With `defaults`, every table on every page gets our standard settings: { defaults: true }, or { defaults: { pageLength: 50 } }
  * to change some. With { stateSave: true } in it, each browser remembers the columns, the sorting and the rows per page.
  * Without `defaults`, DataTables' own settings stay.
+ *
+ * With `stickyHeader`, the header of a list stays in view: '50px' for a bar of that height at the top of the page, true for none. A
+ * page says { stickyHeader: false } in its own DataTable({...}).
  */
-export default function installAdminTables(jQuery, { defaults = false } = {}) {
+export default function installAdminTables(jQuery, { defaults = false, stickyHeader = false } = {}) {
     if (window.adminTables) return;
     $ = jQuery;
     // jquery-confirm still calls it, and jQuery 4 took it out: without it no box opens.
@@ -1092,7 +1622,11 @@ export default function installAdminTables(jQuery, { defaults = false } = {}) {
     listenToFilters();
     listenToErrors();
     listenToChoices();
+    listenToSearches();
+    listenToTabs();
+    listenToSaved();
     listenToTotals();
+    listenToHeaders(stickyHeader);
     if (defaults) changeSettings($.fn.dataTable.defaults, settingsWith(defaults, (window.adminTablesText || {}).table));
-    window.adminTables = { buttons, exportMenu, total, rowAction, bulkActions };
+    window.adminTables = { buttons, exportMenu, total, rowAction, bulkActions, reorder };
 }

@@ -7,11 +7,14 @@ Copy what you need. Every example uses the same list of withdrawals, so you can 
 |---|---|
 | Build one whole page, from route to buttons | [A complete page](#a-complete-page) |
 | Filter by status, amount or date | [Filters](#filters) |
+| Show the statuses as tabs with numbers | [Tabs](#tabs) |
+| Choose one of very many users | [Drop-down that searches](#drop-down-that-searches) |
 | Show the sum of all filtered rows | [Totals](#totals) |
 | Format, colour, search or number the columns | [Columns](#columns) |
 | Download Excel, CSV or PDF, print or copy | [Exports](#exports) |
 | Approve, reject or delete from a row | [Row actions](#row-actions) |
 | Tick several rows and approve them together | [Actions for many rows](#actions-for-many-rows) |
+| Drag rows into another order | [The order of the rows](#the-order-of-the-rows) |
 | Put two lists on a page, or a list on a user's page | [Other kinds of lists](#other-kinds-of-lists) |
 | Show the words in another language | [Languages](#languages) |
 | Check that every list works | [Tests](#tests) |
@@ -220,6 +223,49 @@ return view('admin.withdrawals.index', ['users' => User::orderBy('name')->pluck(
 // data()
 $this->filterExact($query, $request, ['status', 'user' => 'user_id']);
 ```
+
+### Drop-down that searches
+
+With thousands of users, let the server search while someone types:
+
+```blade
+<x-admin-tables::select name="user" :label="__('User')" :search="route('admin.users.options')" />
+```
+
+```php
+Route::get('admin/users/options', [UserController::class, 'options'])->name('admin.users.options'); // behind the admin sign-in
+```
+
+```php
+// UserController, with `use FiltersTables;`
+public function options(Request $request): JsonResponse
+{
+    return $this->searchOptions($request, User::query(), ['name', 'email'], fn (User $user) => "$user->name ($user->email)");
+}
+
+// data() of the list
+$this->filterExact($query, $request, ['user' => 'user_id']);
+```
+
+### Tabs
+
+The model needs the list, here `getStatusAll()` ([Lists on the model](../README.md#lists-on-the-model)):
+
+```blade
+<x-admin-tables::filters>
+    <x-admin-tables::tabs name="status" :model="App\Models\Withdrawal::class" />
+    <x-admin-tables::dates />
+</x-admin-tables::filters>
+```
+
+```php
+$query = Withdrawal::query();
+$this->filterDates($query, $request);
+
+return DataTables::eloquent($query)->tabs('status')->toJson();
+```
+
+Open the page on one tab with `selected="pending"`.
 
 ### Amount from and to
 
@@ -664,6 +710,72 @@ adminTables.rowAction(table, { url: @js(route('admin.withdrawals.bulk')), data: 
 ```
 
 Read [what stays with your app](../README.md#actions-for-many-rows) before you use this for money.
+
+## The order of the rows
+
+Banners with a number column `position`. Do the [install steps](../README.md#the-order-of-the-rows) of the extension first.
+
+```php
+Route::get('admin/banners/data', [BannerController::class, 'data'])->name('admin.banners.data');
+Route::post('admin/banners/reorder', [BannerController::class, 'reorder'])->name('admin.banners.reorder'); // both behind the admin sign-in
+```
+
+```php
+class BannerController
+{
+    use ReordersRows;
+
+    public function data(): JsonResponse
+    {
+        return DataTables::eloquent(Banner::query())->reorderable()->toJson();
+    }
+
+    public function reorder(Request $request): JsonResponse
+    {
+        return $this->runReorder($request, Banner::query(), 'position');
+    }
+}
+```
+
+```blade
+<table id="tblList" class="table"><thead><tr><th>ID</th><th></th><th>Title</th><th>Position</th></tr></thead></table>
+
+<script type="module">
+    const table = $('#tblList').DataTable({
+        serverSide: true,
+        ajax: "{{ route('admin.banners.data') }}",
+        columns: [
+            { data: 'id' },
+            { data: 'reorder', orderable: false, searchable: false },
+            { data: 'title' },
+            { data: 'position', orderable: true },
+        ],
+        order: [[3, 'asc']],
+    });
+    adminTables.reorder(table, { url: @js(route('admin.banners.reorder')), column: 'position' });
+</script>
+```
+
+The images of one product have an order of their own, so give only those:
+
+```php
+return $this->runReorder($request, $product->images()->getQuery(), 'position');
+```
+
+A new banner goes last with `Banner::max('position') + 1`.
+
+To write the change in a log, in the same transaction:
+
+```php
+return DB::transaction(function () use ($request) {
+    $answer = $this->runReorder($request, Banner::query(), 'position');
+    if ($answer->isOk()) {
+        AuditLog::create(['text' => 'Changed the order of the banners']);
+    }
+
+    return $answer;
+});
+```
 
 ## Other kinds of lists
 

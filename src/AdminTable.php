@@ -4,7 +4,9 @@ namespace Shree\AdminTables;
 
 use Generator;
 use Illuminate\Contracts\Database\Query\Expression;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
 use LogicException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -12,7 +14,7 @@ use Throwable;
 use Yajra\DataTables\EloquentDataTable;
 
 /**
- * Yajra's Eloquent table with six additions:
+ * Yajra's Eloquent table with seven additions:
  *
  * - Sorting by a relation joins its table. The joined id, name and dates would overwrite the row's own, so that join
  *   never changes what the query selects.
@@ -21,7 +23,8 @@ use Yajra\DataTables\EloquentDataTable;
  * - ?export=csv sends every row the filters and the search leave, a part at a time, so a long list never has to fit
  *   in memory. resources/js/admin-tables.js asks for it and adds the headings.
  * - totals() sends the sums of every row the filters and the search leave, on all pages.
- * - badge(), date(), money(), image(), actions() and selectable(), in ReadyColumns.
+ * - tabs() filters by a list of the model, and sends how many rows each of its values has.
+ * - badge(), date(), money(), image(), actions(), selectable() and reorderable(), in ReadyColumns.
  *
  * Both exports are refused until the table or config/admin-tables.php allows them.
  */
@@ -41,6 +44,12 @@ class AdminTable extends EloquentDataTable
 
     /** @var array<string, int> the columns to add up, with their decimals */
     private array $totals = [];
+
+    /** @var array<string, array{string, string}> the column and the list of each <x-admin-tables::tabs>, by its name */
+    private array $tabs = [];
+
+    /** The query with every filter and the search, but without the tabs. */
+    private ?Builder $withoutTabs = null;
 
     /** Whether the browser may ask this table for every filtered row. Without it, config/admin-tables.php decides. */
     public function allowExport(bool $allow = true): static
@@ -69,6 +78,74 @@ class AdminTable extends EloquentDataTable
     }
 
     /**
+     * For <x-admin-tables::tabs name="status">, in the place of filterLists(): shows the rows of the open tab, and counts the
+     * rows of every tab, with all other filters and the search. The list is getStatusAll() on the model; name the column or
+     * the list when they differ: tabs('type', column: 'description_id').
+     */
+    public function tabs(string $name, ?string $column = null, ?string $list = null): static
+    {
+        $query = $this->query->getQuery();
+        if ($query->groups || $query->havings || $query->unions || $query->distinct) {
+            throw new LogicException('tabs() cannot count the rows of a grouped, united or distinct query.');
+        }
+
+        $this->tabs[$name] = [$column ?? $name, $list ?? $name];
+
+        return $this;
+    }
+
+    /** Yajra's last step before it counts the rows: every other filter and the search are in the query now. */
+    protected function searchPanesSearch(): void
+    {
+        parent::searchPanesSearch();
+
+        if ($this->tabs !== []) {
+            $this->withoutTabs = $this->query->clone();
+            $this->openTabs($this->query);
+        }
+    }
+
+    /** Only the rows of the open tabs. A value that is not in the list finds nothing. */
+    private function openTabs(Builder $query, ?string $except = null): void
+    {
+        foreach ($this->tabs as $name => [$column, $list]) {
+            $rows = Lists::rows($query->getModel()::class, $list);
+            $asked = array_filter(Arr::wrap(request()->input($name)), fn (mixed $value) => is_scalar($value) && (string) $value !== '');
+
+            if ($name !== $except && $asked !== []) {
+                $open = array_intersect_key($rows, array_flip(array_map(Lists::key(...), $asked)));
+                $query->whereIn($query->qualifyColumn($column), array_column($open, 'id'));
+            }
+        }
+    }
+
+    /** @return array<string, array<int|string, int>> the number of rows for each value in the list, and for '' all of them */
+    private function tabCounts(): array
+    {
+        $counts = [];
+
+        foreach ($this->tabs as $name => [$column, $list]) {
+            $query = $this->withoutTabs->clone();
+            $this->openTabs($query, except: $name);
+            $column = $query->qualifyColumn($column);
+            $found = $query->toBase()
+                ->cloneWithout(['columns', 'orders', 'limit', 'offset'])->cloneWithoutBindings(['select', 'order'])
+                ->select($column.' as tab_value')->selectRaw('count(*) as tab_rows')->groupBy($column)->get();
+
+            $counts[$name] = array_fill_keys(array_keys(Lists::rows($query->getModel()::class, $list)), 0);
+            foreach ($found as $row) {
+                $value = Lists::key($row->tab_value);
+                if ($row->tab_value !== null && isset($counts[$name][$value])) {
+                    $counts[$name][$value] += (int) $row->tab_rows;
+                }
+            }
+            $counts[$name][''] = (int) $found->sum('tab_rows');
+        }
+
+        return $counts;
+    }
+
+    /**
      * @param  array<string, mixed>  $data
      * @return array<string, mixed>
      */
@@ -81,6 +158,9 @@ class AdminTable extends EloquentDataTable
             $sums = Totals::of($this->getFilteredQuery(), array_keys($this->totals));
             $data['totals'] = array_map(Totals::format(...), $sums, $this->totals);
             $data['totals'] = array_combine(array_keys($this->totals), $data['totals']);
+        }
+        if ($this->tabs !== [] && request()->input('export') !== 'rows') {
+            $data['tabs'] = $this->tabCounts();
         }
 
         return $data;

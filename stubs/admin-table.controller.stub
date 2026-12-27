@@ -1,0 +1,26 @@
+<?php
+
+namespace {{ namespace }};
+
+use {{ model }};
+use Illuminate\Http\Request;
+use Shree\AdminTables\FiltersTables;
+use Yajra\DataTables\Facades\DataTables;
+
+class {{ class }}
+{
+    use FiltersTables;
+
+    public function index()
+    {
+        return view('{{ view }}');
+    }
+
+    public function data(Request $request)
+    {
+        $query = {{ modelClass }}::query(){{ without }}->select({{ select }});{{ filters }}
+
+        return DataTables::eloquent($query){{ columns }}
+            ->toJson();
+    }
+}

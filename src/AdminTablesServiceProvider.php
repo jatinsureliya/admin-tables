@@ -16,6 +16,10 @@ class AdminTablesServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->publishes([__DIR__.'/../config/admin-tables.php' => config_path('admin-tables.php')], 'admin-tables-config');
+        if ($this->app->runningInConsole()) {
+            $this->publishes([__DIR__.'/../stubs' => base_path('stubs')], 'admin-tables-stubs');
+            $this->commands(MakeAdminTable::class);
+        }
         Blade::anonymousComponentPath(__DIR__.'/../resources/views/components', 'admin-tables');
 
         // Yajra asks the config which class answers an Eloquent table. An app that set its own class keeps it.

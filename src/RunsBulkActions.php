@@ -15,6 +15,8 @@ use Symfony\Component\HttpFoundation\Response;
 /** Runs the actions of adminTables.bulkActions(): the same work for each ticked row, for all of them or for none. */
 trait RunsBulkActions
 {
+    use LocksRows;
+
     /**
      * The request holds `ids` and `action`. $actions has a function for each action this admin may use, which gets one row and
      * does what the row's own button does:
@@ -106,17 +108,8 @@ trait RunsBulkActions
      */
     private function lockRows(Builder $query, array $ids): ?Collection
     {
-        $model = $query->getModel();
-        $allowed = $query->clone()->toBase();
-
-        if ($allowed->joins || $allowed->groups || $allowed->havings || $allowed->unions || $allowed->distinct || $allowed->limit !== null || $allowed->offset !== null || $allowed->from !== $model->getTable()) {
-            throw new LogicException('runBulk() needs a plain query of one model, with conditions only. Use whereHas() instead of a join.');
-        }
-
-        $rows = $model->newQueryWithoutScopes()->setEagerLoads($query->getEagerLoads())->whereKey($ids);
-        // As one group: after "a or b", the ids would only belong to b, and rows nobody ticked would come along.
-        $rows->getQuery()->addNestedWhereQuery($allowed);
-        $rows = $rows->orderBy($model->getQualifiedKeyName())->lockForUpdate()->get();
+        $rows = $this->plainRows($query, 'runBulk()')->whereKey($ids)
+            ->orderBy($query->getModel()->getQualifiedKeyName())->lockForUpdate()->get();
 
         // As text: MySQL finds row 12 for "12abc".
         $found = $rows->map(fn (Model $row) => (string) $row->getKey())->all();

@@ -53,4 +53,5 @@ jobs:
       - run: composer validate --strict
       - run: composer update --no-interaction --no-progress
       - run: vendor/bin/pint --test
-      - run: node --test tests/admin-tables.test.mjs
+      - run: npm install --no-audit --no-fund
+      - run: npm test
